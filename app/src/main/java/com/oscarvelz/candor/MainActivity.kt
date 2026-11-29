@@ -112,7 +112,7 @@ class MainActivity : ComponentActivity() {
         })
 
         col.addView(TextView(this).apply {
-            text = "Candor 1.3 · No account, no credits, no subscription.\nEvery photo is processed on this phone."
+            text = "Candor 1.3.1 · No account, no credits, no subscription.\nEvery photo is processed on this phone."
             tSecondary(); textSize = 12f
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(28) }
         })

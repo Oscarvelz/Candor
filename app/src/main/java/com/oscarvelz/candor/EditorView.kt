@@ -80,6 +80,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     var layerBrush: Int = 0               // 0 = move, 1 = erase, 2 = restore
     var onPLayerSelected: ((Int) -> Unit)? = null
     var onPLayerChanged: (() -> Unit)? = null
+    var onPLayerDragStart: (() -> Unit)? = null
     private var pDragMode = 0             // 1 = move, 2 = scale/rotate handle
     private var pDragLast: PointF? = null
     private var pHandle: FloatArray? = null  // dist0, ang0, scale0, rot0
@@ -420,6 +421,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
                     when (e.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
                             parent?.requestDisallowInterceptTouchEvent(true)
+                            onPLayerDragStart?.invoke()
                             mc.drawCircle(local.x, local.y, r, Paint(mp).apply { style = Paint.Style.FILL })
                             pLastLocal = local
                         }
@@ -428,7 +430,10 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
                             if (lp != null) mc.drawLine(lp.x, lp.y, local.x, local.y, mp)
                             pLastLocal = local
                         }
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> pLastLocal = null
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            pLastLocal = null
+                            layer.invalidateEff()
+                        }
                     }
                     layer.effDirty = true
                     invalidate(); return true
@@ -448,6 +453,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
                                 val a0 = Math.toDegrees(kotlin.math.atan2((e.y - cvy).toDouble(), (e.x - cvx).toDouble())).toFloat()
                                 pHandle = floatArrayOf(max(d0, 1f), a0, layer.scale, layer.rotation)
                                 pDragMode = 2
+                                onPLayerDragStart?.invoke()
                                 return true
                             }
                         }
@@ -460,6 +466,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
                                 }
                                 pDragMode = 1
                                 pDragLast = pt
+                                onPLayerDragStart?.invoke()
                                 invalidate(); return true
                             }
                         }

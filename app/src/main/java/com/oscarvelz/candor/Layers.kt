@@ -37,11 +37,21 @@ class PLayer(
 ) {
     private var effCache: Bitmap? = null
     private var silCache: Bitmap? = null
+    private var lastEffTime: Long = 0
     var effDirty: Boolean = true
+
+    /** Force the next eff() to rebuild at once (stroke finished, cut applied). */
+    fun invalidateEff() { effDirty = true; lastEffTime = 0 }
 
     fun eff(): Bitmap {
         if (effDirty || effCache == null) {
+            // Mid-stroke throttle: rebuilding the effective bitmap on every
+            // brush event made layer erasing crawl. Within 90 ms the stale
+            // render stands; the stroke's end forces an exact rebuild.
+            val now = System.currentTimeMillis()
+            if (effCache != null && now - lastEffTime < 90) return effCache!!
             effCache = Layers.effective(this)
+            lastEffTime = now
             silCache = null
             effDirty = false
         }
@@ -185,6 +195,6 @@ object Layers {
             out.setPixels(ep, 0, w, 0, 0, w, h)
             l.alphaMask = out
         }
-        l.effDirty = true
+        l.invalidateEff()
     }
 }

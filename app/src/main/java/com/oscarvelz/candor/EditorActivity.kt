@@ -50,8 +50,10 @@ class EditorActivity : Activity() {
     private lateinit var rail: LinearLayout
     private lateinit var progressWrap: FrameLayout
     private lateinit var progressLabel: TextView
-    private lateinit var undoBtn: TextView
-    private lateinit var redoBtn: TextView
+    private lateinit var undoBtn: ImageView
+    private lateinit var redoBtn: ImageView
+    private lateinit var stripScroll: ScrollView
+    private lateinit var strip: LinearLayout
 
     private val executor = Executors.newSingleThreadExecutor()
     private var original: Bitmap? = null
@@ -60,8 +62,8 @@ class EditorActivity : Activity() {
     private var tool = "view"
 
     private lateinit var histDir: File
-    private val undoFiles = mutableListOf<File>()
-    private val redoFiles = mutableListOf<File>()
+    private val undoDirs = mutableListOf<File>()
+    private val redoDirs = mutableListOf<File>()
 
     // adjust state: brightness, contrast, saturation, warmth, fade, sharpness
     private val adj = intArrayOf(0, 0, 0, 0, 0, 0)
@@ -127,17 +129,31 @@ class EditorActivity : Activity() {
                 setMargins(dp(10), dp(10), dp(10), dp(2))
             }
         }
-        val back = TextView(this).apply { text = "‹"; textSize = 30f; setTextColor(Pal.text); padAll(6, 0, 10, 4) }
-        back.setOnClickListener { exitEditor() }
+        val back = TextView(this).apply {
+            text = "‹"; textSize = 34f; setTextColor(Pal.text); gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            setOnClickListener { exitEditor() }
+        }
         top.addView(back)
         top.addView(TextView(this).apply {
             text = "CANDOR"; tSection(); textSize = 13f
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
-        undoBtn = barBtn("Undo") { undo() }
-        redoBtn = barBtn("Redo") { redo() }
-        top.addView(undoBtn); top.addView(redoBtn)
-        val compare = barBtn("Before") {}
+        // Button families, not a stretched row: History is one card holding
+        // Undo and Redo; Before is its own icon card; Save stands alone.
+        // Every target is at least 48dp.
+        val histCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = cardBg(Pal.sunken, Pal.borderQuiet, 14)
+            padAll(3, 3, 3, 3)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }
+        }
+        undoBtn = familyIcon(R.drawable.ic_undo) { undo() }
+        redoBtn = familyIcon(R.drawable.ic_redo) { redo() }
+        histCard.addView(undoBtn); histCard.addView(redoBtn)
+        top.addView(histCard)
+        val compare = familyIcon(R.drawable.ic_eye, carded = true) {}
+        compare.layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { rightMargin = dp(8) }
         compare.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> view.showOriginal = true
@@ -146,7 +162,10 @@ class EditorActivity : Activity() {
             true
         }
         top.addView(compare)
-        val save = TextView(this).apply { text = "Save"; styleGoldButton(); textSize = 14f }
+        val save = TextView(this).apply {
+            text = "Save"; styleGoldButton(); textSize = 15f
+            padAll(20, 14, 20, 14)
+        }
         save.setOnClickListener { export() }
         top.addView(save)
         left.addView(top)
@@ -155,6 +174,7 @@ class EditorActivity : Activity() {
         view.onLayerSelected = { runOnUiThread { if (tool == "text") showTextPanel() } }
         view.onPLayerSelected = { runOnUiThread { if (tool == "layers") showLayersPanel() } }
         view.onPLayerChanged = { dirty = true }
+        view.onPLayerDragStart = { pushHistory() }
         view.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
             setMargins(dp(6), dp(6), dp(6), dp(6))
         }
@@ -165,6 +185,21 @@ class EditorActivity : Activity() {
             }
         }
         canvasFrame.addView(view)
+        // The layer strip: small thumbnails docked on the left of the
+        // canvas, Photoshop style. Top of the stack first, base last.
+        strip = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; padAll(5, 6, 5, 6) }
+        stripScroll = ScrollView(this).apply {
+            addView(strip)
+            background = cardBg(Pal.card, Pal.borderQuiet, 14)
+            isVerticalScrollBarEnabled = false
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                (resources.displayMetrics.heightPixels * 0.40f).toInt(),
+                Gravity.START or Gravity.CENTER_VERTICAL
+            ).apply { leftMargin = dp(8) }
+        }
+        canvasFrame.addView(stripScroll)
         left.addView(canvasFrame)
 
         rail = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; padAll(2, 2, 2, 2) }
@@ -211,12 +246,15 @@ class EditorActivity : Activity() {
         refreshHistoryButtons()
     }
 
-    private fun barBtn(label: String, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            text = label; styleGhostButton(); textSize = 12.5f
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = dp(6)
-            }
+    /** A 48dp icon button. Inside a family card it sits bare (grouped =
+     *  the card is the ground); standing alone it carries its own card. */
+    private fun familyIcon(icon: Int, carded: Boolean = false, onClick: () -> Unit): ImageView =
+        ImageView(this).apply {
+            setImageDrawable(resources.getDrawable(icon, theme))
+            setColorFilter(Pal.text)
+            if (carded) background = cardBg(Pal.sunken, Pal.borderQuiet, 14)
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            padAll(12, 12, 12, 12)
             setOnClickListener { onClick() }
         }
 
@@ -298,6 +336,7 @@ class EditorActivity : Activity() {
             else -> { view.mode = EditMode.VIEW; showHomePanel() }
         }
         buildRail()
+        refreshLayerStrip()
     }
 
     private var panelTarget: LinearLayout? = null
@@ -348,7 +387,7 @@ class EditorActivity : Activity() {
     /** Every slider lives in its own card, with its value shown: no loose
      *  labels or bare bars on the panel ground (the wrap law). */
     private fun sliderRow(label: String, maxV: Int, value: Int, onLive: (Int) -> Unit, onDone: (Int) -> Unit = {},
-                          fmt: (Int) -> String = { it.toString() }): LinearLayout {
+                          fmt: (Int) -> String = { it.toString() }, onStart: () -> Unit = {}): LinearLayout {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg(if (inSection) Pal.card else Pal.sunken, Pal.borderQuiet, 14)
@@ -372,7 +411,7 @@ class EditorActivity : Activity() {
                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
                     if (fromUser) { valTv.text = fmt(p); onLive(p) }
                 }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStartTrackingTouch(s: SeekBar?) { onStart() }
                 override fun onStopTrackingTouch(s: SeekBar?) { onDone(progress) }
             })
         }
@@ -903,6 +942,7 @@ class EditorActivity : Activity() {
     private fun addPLayer(srcRaw: Bitmap) {
         if (view.pLayers.size >= 12) { toast("Twelve layers is the working limit on a phone"); return }
         val base = view.image ?: return
+        pushHistory()
         val src = Imaging.scaled(srcRaw, 1600)
         val scale = if (src.width >= src.height) 0.7f * base.width / src.width
         else 0.7f * base.height / src.height
@@ -916,9 +956,11 @@ class EditorActivity : Activity() {
         dirty = true
         view.invalidate()
         showLayersPanel()
+        refreshLayerStrip()
     }
 
     private fun showLayersPanel() {
+        refreshLayerStrip()
         panelTitle("Layers",
             "Build a photo out of photos: add a layer, cut its background away here, drag it into place, and pull the gold corner to size and turn it. The base photo is the bottom layer; text always stays on top.")
         val layerSec = beginSection("Layer")
@@ -981,24 +1023,27 @@ class EditorActivity : Activity() {
 
         val lookSec = beginSection("Look")
         lookSec.addView(sliderRow("Opacity", 255, layer.opacity,
-            onLive = { p -> layer.opacity = p; view.invalidate() }, onDone = { dirty = true }))
+            onLive = { p -> layer.opacity = p; view.invalidate() }, onDone = { dirty = true },
+            onStart = { pushHistory() }))
         lookSec.addView(sliderRow("Rotate", 360, (layer.rotation + 180f).toInt().coerceIn(0, 360),
             onLive = { p -> layer.rotation = (p - 180).toFloat(); view.invalidate() }, onDone = { dirty = true },
-            fmt = { "${it - 180}°" }))
+            fmt = { "${it - 180}°" }, onStart = { pushHistory() }))
         lookSec.addView(sliderRow("Feather edge", 30, layer.feather,
-            onLive = {}, onDone = { p -> layer.feather = p; layer.effDirty = true; view.invalidate(); dirty = true }))
+            onLive = {}, onDone = { p -> layer.feather = p; layer.invalidateEff(); view.invalidate(); dirty = true },
+            onStart = { pushHistory() }))
         lookSec.addView(sliderRow("Shadow", 100, layer.shadow,
-            onLive = { p -> layer.shadow = p; view.invalidate() }, onDone = { dirty = true }))
+            onLive = { p -> layer.shadow = p; view.invalidate() }, onDone = { dirty = true },
+            onStart = { pushHistory() }))
         val colourSec = beginSection("Colour")
         colourSec.addView(sliderRow("Brightness", 200, layer.bright + 100,
             onLive = { p -> layer.bright = p - 100; view.invalidate() }, onDone = { dirty = true },
-            fmt = { "${it - 100}" }))
+            fmt = { "${it - 100}" }, onStart = { pushHistory() }))
         colourSec.addView(sliderRow("Contrast", 200, layer.contrast + 100,
             onLive = { p -> layer.contrast = p - 100; view.invalidate() }, onDone = { dirty = true },
-            fmt = { "${it - 100}" }))
+            fmt = { "${it - 100}" }, onStart = { pushHistory() }))
         colourSec.addView(sliderRow("Saturation", 200, layer.sat + 100,
             onLive = { p -> layer.sat = p - 100; view.invalidate() }, onDone = { dirty = true },
-            fmt = { "${it - 100}" }))
+            fmt = { "${it - 100}" }, onStart = { pushHistory() }))
 
         beginSection("Cut")
         val aiReady = Pack.has(this, Pack.ISNET)
@@ -1013,21 +1058,22 @@ class EditorActivity : Activity() {
         )
         beginSection("Arrange")
         actionRow(
-            rowBtn(if (layer.flipH) "Unflip" else "Flip", false) { layer.flipH = !layer.flipH; view.invalidate(); dirty = true; showLayersPanel() },
-            rowBtn(if (layer.visible) "Hide" else "Show", false) { layer.visible = !layer.visible; view.invalidate(); dirty = true; showLayersPanel() },
+            rowBtn(if (layer.flipH) "Unflip" else "Flip", false) { pushHistory(); layer.flipH = !layer.flipH; view.invalidate(); dirty = true; showLayersPanel() },
+            rowBtn(if (layer.visible) "Hide" else "Show", false) { pushHistory(); layer.visible = !layer.visible; view.invalidate(); dirty = true; showLayersPanel() },
             rowBtn("Duplicate", false) { duplicatePLayer(li) }
         )
         actionRow(
             rowBtn("Down", false) {
-                if (li > 0) { view.pLayers.removeAt(li); view.pLayers.add(li - 1, layer); view.selectedPLayer = li - 1; view.invalidate(); dirty = true; showLayersPanel() }
+                if (li > 0) { pushHistory(); view.pLayers.removeAt(li); view.pLayers.add(li - 1, layer); view.selectedPLayer = li - 1; view.invalidate(); dirty = true; showLayersPanel() }
             },
             rowBtn("Up", false) {
-                if (li < view.pLayers.lastIndex) { view.pLayers.removeAt(li); view.pLayers.add(li + 1, layer); view.selectedPLayer = li + 1; view.invalidate(); dirty = true; showLayersPanel() }
+                if (li < view.pLayers.lastIndex) { pushHistory(); view.pLayers.removeAt(li); view.pLayers.add(li + 1, layer); view.selectedPLayer = li + 1; view.invalidate(); dirty = true; showLayersPanel() }
             },
             rowBtn("Delete", false) {
                 AlertDialog.Builder(this)
                     .setMessage("Remove ${layer.name}?")
                     .setPositiveButton("Remove") { _, _ ->
+                        pushHistory()
                         view.pLayers.removeAt(li)
                         view.selectedPLayer = min(view.selectedPLayer, view.pLayers.lastIndex)
                         view.invalidate(); dirty = true; showLayersPanel()
@@ -1040,6 +1086,7 @@ class EditorActivity : Activity() {
     }
 
     private fun duplicatePLayer(li: Int) {
+        pushHistory()
         val l = view.pLayers[li]
         val copy = PLayer(
             id = System.nanoTime(), name = l.name + " copy",
@@ -1056,21 +1103,25 @@ class EditorActivity : Activity() {
     }
 
     private fun applyLayerCut(layer: PLayer, people: Boolean) {
+        pushHistory()
         runWork(if (people) "Cutting the layer's people" else "Cutting the layer") {
             val m = if (people) Ai.cutoutPeople(this@EditorActivity, layer.bitmap)
             else Ai.cutoutGeneral(this@EditorActivity, layer.bitmap)
             runOnUiThread {
                 Layers.composeCut(layer, m); view.invalidate(); dirty = true
+                refreshLayerStrip()
                 toast("Background cut from ${layer.name}. Erase and Restore repair it.")
             }
         }
     }
 
     private fun applyLayerCutClassical(layer: PLayer) {
+        pushHistory()
         runWork("Cutting the layer") {
             val m = Imaging.autoCutMask(layer.bitmap, 26)
             runOnUiThread {
                 Layers.composeCut(layer, m); view.invalidate(); dirty = true
+                refreshLayerStrip()
                 toast("Background cut from ${layer.name}. Erase and Restore repair it.")
             }
         }
@@ -1138,63 +1189,154 @@ class EditorActivity : Activity() {
     }
 
     // ---------- history ----------
+    // A history step is the WHOLE editor state (base photo + text layers +
+    // photo layers), stored as a folder in the drafts layout. Until 1.3.1
+    // the history held only the base photo, so Undo and Redo were dead in
+    // the Layers workflow, which is where they were reported broken.
+    // Steps register synchronously so the buttons light at once; the file
+    // writes ride the single executor, and a restore queued on that same
+    // executor always runs after the writes it depends on.
+
+    private fun captureState(): Triple<Bitmap, List<TLayer>, List<PLayer>> = Triple(
+        Imaging.copy(view.image!!),
+        view.layers.map { it.copy() },
+        view.pLayers.map { l ->
+            PLayer(
+                id = l.id, name = l.name,
+                bitmap = Imaging.copy(l.bitmap), srcBitmap = Imaging.copy(l.srcBitmap),
+                alphaMask = l.alphaMask?.let { Imaging.copy(it) },
+                cx = l.cx, cy = l.cy, scale = l.scale, rotation = l.rotation,
+                opacity = l.opacity, visible = l.visible, flipH = l.flipH,
+                feather = l.feather, shadow = l.shadow,
+                bright = l.bright, contrast = l.contrast, sat = l.sat
+            )
+        }
+    )
 
     private fun pushHistory() {
-        val snap = Imaging.copy(view.image!!)
+        if (view.image == null) return
+        val state = captureState()
+        val dir = File(histDir, "s${System.nanoTime()}").apply { mkdirs() }
+        synchronized(undoDirs) {
+            undoDirs.add(dir)
+            redoDirs.forEach { it.deleteRecursively() }; redoDirs.clear()
+        }
+        refreshHistoryButtons()
         executor.execute {
-            val f = File(histDir, "u${System.nanoTime()}.png")
-            FileOutputStream(f).use { snap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            synchronized(undoFiles) {
-                undoFiles.add(f)
-                while (undoFiles.size > 10) undoFiles.removeAt(0).delete()
-                redoFiles.forEach { it.delete() }; redoFiles.clear()
+            Drafts.saveInto(dir, state.first, state.second, state.third)
+            synchronized(undoDirs) {
+                while (undoDirs.size > 8) undoDirs.removeAt(0).deleteRecursively()
             }
-            runOnUiThread { refreshHistoryButtons() }
+        }
+    }
+
+    private fun restoreState(dir: File) {
+        val d = Drafts.Draft(dir.name, dir, 0)
+        val w = Drafts.loadWork(d) ?: return
+        val tls = Drafts.loadLayers(d)
+        val pls = Drafts.loadPlayers(d)
+        runOnUiThread {
+            view.image = w
+            view.layers.clear(); view.layers.addAll(tls)
+            view.pLayers.clear(); view.pLayers.addAll(pls)
+            view.selectedPLayer = if (pls.isEmpty()) -1 else pls.lastIndex
+            view.alphaMask = null
+            dirty = true; refreshHistoryButtons()
+            view.invalidate()
+            if (tool == "cutout") { view.ensureAlphaMask(Imaging.hasTransparency(w)); refreshCutPreview() }
+            if (tool == "layers") showLayersPanel()
+            if (tool == "text") showTextPanel()
+            refreshLayerStrip()
         }
     }
 
     private fun undo() {
         val target: File?
-        synchronized(undoFiles) { target = if (undoFiles.isEmpty()) null else undoFiles.removeAt(undoFiles.lastIndex) }
+        synchronized(undoDirs) { target = if (undoDirs.isEmpty()) null else undoDirs.removeAt(undoDirs.lastIndex) }
         if (target == null) return
-        val cur = Imaging.copy(view.image!!)
+        val state = captureState()
+        val dir = File(histDir, "s${System.nanoTime()}").apply { mkdirs() }
+        synchronized(redoDirs) { redoDirs.add(dir) }
+        refreshHistoryButtons()
         runWork("Undo") {
-            val f = File(histDir, "r${System.nanoTime()}.png")
-            FileOutputStream(f).use { cur.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            synchronized(redoFiles) { redoFiles.add(f) }
-            val bmp = BitmapFactory.decodeFile(target!!.absolutePath)
-            target!!.delete()
-            if (bmp != null) runOnUiThread {
-                view.image = bmp; dirty = true; refreshHistoryButtons()
-                if (tool == "cutout") { view.alphaMask = null; view.ensureAlphaMask(Imaging.hasTransparency(bmp)); refreshCutPreview() }
-            }
+            Drafts.saveInto(dir, state.first, state.second, state.third)
+            restoreState(target!!)
+            target.deleteRecursively()
         }
     }
 
     private fun redo() {
         val target: File?
-        synchronized(redoFiles) { target = if (redoFiles.isEmpty()) null else redoFiles.removeAt(redoFiles.lastIndex) }
+        synchronized(redoDirs) { target = if (redoDirs.isEmpty()) null else redoDirs.removeAt(redoDirs.lastIndex) }
         if (target == null) return
-        val cur = Imaging.copy(view.image!!)
+        val state = captureState()
+        val dir = File(histDir, "s${System.nanoTime()}").apply { mkdirs() }
+        synchronized(undoDirs) { undoDirs.add(dir) }
+        refreshHistoryButtons()
         runWork("Redo") {
-            val f = File(histDir, "u${System.nanoTime()}.png")
-            FileOutputStream(f).use { cur.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            synchronized(undoFiles) { undoFiles.add(f) }
-            val bmp = BitmapFactory.decodeFile(target!!.absolutePath)
-            target!!.delete()
-            if (bmp != null) runOnUiThread {
-                view.image = bmp; dirty = true; refreshHistoryButtons()
-                if (tool == "cutout") { view.alphaMask = null; view.ensureAlphaMask(Imaging.hasTransparency(bmp)); refreshCutPreview() }
-            }
+            Drafts.saveInto(dir, state.first, state.second, state.third)
+            restoreState(target!!)
+            target.deleteRecursively()
         }
     }
 
     private fun refreshHistoryButtons() {
         val u: Boolean; val r: Boolean
-        synchronized(undoFiles) { u = undoFiles.isNotEmpty() }
-        synchronized(redoFiles) { r = redoFiles.isNotEmpty() }
-        undoBtn.alpha = if (u) 1f else 0.4f
-        redoBtn.alpha = if (r) 1f else 0.4f
+        synchronized(undoDirs) { u = undoDirs.isNotEmpty() }
+        synchronized(redoDirs) { r = redoDirs.isNotEmpty() }
+        undoBtn.alpha = if (u) 1f else 0.35f
+        redoBtn.alpha = if (r) 1f else 0.35f
+    }
+
+    // ---------- layer strip ----------
+
+    private fun refreshLayerStrip() {
+        if (!::strip.isInitialized) return
+        strip.removeAllViews()
+        val show = view.pLayers.isNotEmpty() || tool == "layers"
+        stripScroll.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+        strip.addView(TextView(this).apply {
+            text = "+"; textSize = 20f; setTextColor(Pal.accentBright); gravity = Gravity.CENTER
+            background = cardBg(Pal.sunken, Pal.borderQuiet, 10)
+            layoutParams = LinearLayout.LayoutParams(dp(46), dp(40)).apply { bottomMargin = dp(6) }
+            setOnClickListener { if (tool != "layers") selectTool("layers"); pickLayerPhoto() }
+        })
+        for (i in view.pLayers.indices.reversed()) {
+            val l = view.pLayers[i]
+            strip.addView(stripItem(l.name, Imaging.scaled(l.eff(), 96), view.selectedPLayer == i, l.visible) {
+                if (tool != "layers") selectTool("layers")
+                view.selectedPLayer = i; view.invalidate(); showLayersPanel(); refreshLayerStrip()
+            })
+        }
+        view.image?.let { img ->
+            strip.addView(stripItem("Base", Imaging.scaled(img, 96), view.selectedPLayer == -1, true) {
+                view.selectedPLayer = -1; view.invalidate()
+                if (tool == "layers") { showLayersPanel(); refreshLayerStrip() }
+            })
+        }
+    }
+
+    private fun stripItem(label: String, thumb: Bitmap, selected: Boolean, layerVisible: Boolean, onClick: () -> Unit): LinearLayout {
+        val item = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(52), ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
+            padAll(3, 4, 3, 3)
+            background = cardBg(if (selected) Pal.accentSoft else Pal.sunken, if (selected) Pal.accent else Pal.borderQuiet, 10)
+            setOnClickListener { onClick() }
+        }
+        item.addView(ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            setImageBitmap(thumb); scaleType = ImageView.ScaleType.CENTER_CROP
+            alpha = if (layerVisible) 1f else 0.35f
+        })
+        item.addView(TextView(this).apply {
+            text = label; textSize = 8.5f; gravity = Gravity.CENTER
+            setTextColor(if (selected) Pal.accentBright else Pal.textSecondary)
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) }
+        })
+        return item
     }
 
     // ---------- export / drafts / exit ----------

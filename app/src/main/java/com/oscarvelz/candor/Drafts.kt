@@ -43,15 +43,32 @@ object Drafts {
         write("orig.png", orig, Bitmap.CompressFormat.PNG, 100)
         write("thumb.jpg", Imaging.scaled(work, 400), Bitmap.CompressFormat.JPEG, 80)
         File(dir, "layers.json").writeText(layersToJson(layers))
-        // Photo layers: pixels as PNGs, transforms and settings as JSON.
-        for (pl in players) {
-            write("pl-${pl.id}.png", pl.bitmap, Bitmap.CompressFormat.PNG, 100)
-            write("pl-${pl.id}-src.png", pl.srcBitmap, Bitmap.CompressFormat.PNG, 100)
-            pl.alphaMask?.let { write("pl-${pl.id}-mask.png", it, Bitmap.CompressFormat.PNG, 100) }
-        }
-        File(dir, "players.json").writeText(playersToJson(players))
+        writePlayers(dir, players)
         File(dir, "ts.txt").writeText(System.currentTimeMillis().toString())
         return useId
+    }
+
+    /** Photo layers: pixels as PNGs, transforms and settings as JSON. */
+    fun writePlayers(dir: File, players: List<PLayer>) {
+        fun write(name: String, b: Bitmap) {
+            FileOutputStream(File(dir, name)).use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        for (pl in players) {
+            write("pl-${pl.id}.png", pl.bitmap)
+            write("pl-${pl.id}-src.png", pl.srcBitmap)
+            pl.alphaMask?.let { write("pl-${pl.id}-mask.png", it) }
+        }
+        File(dir, "players.json").writeText(playersToJson(players))
+    }
+
+    /** A full editor state (base + text layers + photo layers) in one
+     *  folder, in the same layout loadWork/loadLayers/loadPlayers read.
+     *  The undo history stores its steps this way. */
+    fun saveInto(dir: File, work: Bitmap, layers: List<TLayer>, players: List<PLayer>) {
+        dir.mkdirs()
+        FileOutputStream(File(dir, "work.png")).use { work.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        File(dir, "layers.json").writeText(layersToJson(layers))
+        writePlayers(dir, players)
     }
 
     fun loadPlayers(d: Draft): MutableList<PLayer> {

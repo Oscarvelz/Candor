@@ -10,8 +10,8 @@ android {
         applicationId = "com.oscarvelz.candor"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.3.0"
+        versionCode = 6
+        versionName = "1.3.1"
         // ONNX Runtime ships four ABIs; phones need only the two ARM ones.
         ndk { abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a")) }
     }
