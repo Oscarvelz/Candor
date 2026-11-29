@@ -35,7 +35,7 @@ object Pal {
 }
 
 fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-fun Context.dpf(v: Int): Float = v * resources.displayMetrics.density
+fun Context.dpf(v: Float): Float = v * resources.displayMetrics.density
 
 fun Context.cardBg(fill: Int, border: Int, radiusDp: Int = 20): GradientDrawable =
     GradientDrawable().apply {
