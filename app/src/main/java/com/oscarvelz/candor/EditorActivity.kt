@@ -24,6 +24,7 @@ import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -106,11 +107,25 @@ class EditorActivity : Activity() {
     // ---------- UI ----------
 
     private fun buildUi() {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Pal.bg) }
+        // Canvas first: the photo takes the majority of the screen on a
+        // phone, and on a tablet (or any wide screen) the panel moves to
+        // the right as its own full-height card.
+        val wide = resources.displayMetrics.widthPixels.toFloat() / resources.displayMetrics.density >= 600f
+        val root = LinearLayout(this).apply {
+            orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            setBackgroundColor(Pal.bg)
+        }
+        val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (wide) root.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        else root.addView(left, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            padAll(12, 10, 12, 6)
+            padAll(12, 10, 12, 10)
+            background = cardBg(Pal.card, Pal.borderQuiet, 16)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(dp(10), dp(10), dp(10), dp(2))
+            }
         }
         val back = TextView(this).apply { text = "‹"; textSize = 30f; setTextColor(Pal.text); padAll(6, 0, 10, 4) }
         back.setOnClickListener { exitEditor() }
@@ -134,24 +149,48 @@ class EditorActivity : Activity() {
         val save = TextView(this).apply { text = "Save"; styleGoldButton(); textSize = 14f }
         save.setOnClickListener { export() }
         top.addView(save)
-        root.addView(top)
+        left.addView(top)
 
         view = EditorView(this)
-        view.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         view.onLayerSelected = { runOnUiThread { if (tool == "text") showTextPanel() } }
         view.onPLayerSelected = { runOnUiThread { if (tool == "layers") showLayersPanel() } }
         view.onPLayerChanged = { dirty = true }
-        root.addView(view)
+        view.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+            setMargins(dp(6), dp(6), dp(6), dp(6))
+        }
+        val canvasFrame = FrameLayout(this).apply {
+            background = cardBg(Pal.bgDeep, Pal.borderQuiet, 20)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, if (wide) 1f else 1.6f).apply {
+                setMargins(dp(10), dp(6), dp(10), dp(2))
+            }
+        }
+        canvasFrame.addView(view)
+        left.addView(canvasFrame)
 
-        panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; padAll(14, 8, 14, 6) }
-        root.addView(ScrollView(this).apply {
-            addView(panel)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            isFillViewport = false
+        rail = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; padAll(2, 2, 2, 2) }
+        left.addView(HorizontalScrollView(this).apply {
+            addView(rail); isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(dp(10), dp(6), dp(10), dp(2))
+            }
         })
 
-        rail = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; padAll(10, 6, 10, 12) }
-        root.addView(HorizontalScrollView(this).apply { addView(rail); isHorizontalScrollBarEnabled = false })
+        panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; padAll(14, 12, 14, 12) }
+        val panelScroll = ScrollView(this).apply {
+            addView(panel)
+            isFillViewport = false
+            background = cardBg(Pal.card, Pal.border, 20)
+            layoutParams = if (wide) {
+                LinearLayout.LayoutParams(dp(400), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                    setMargins(0, dp(10), dp(10), dp(10))
+                }
+            } else {
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.9f).apply {
+                    setMargins(dp(10), dp(6), dp(10), dp(10))
+                }
+            }
+        }
+        if (wide) root.addView(panelScroll) else left.addView(panelScroll)
 
         progressWrap = FrameLayout(this).apply {
             setBackgroundColor(0xB3000000.toInt()); visibility = View.GONE
@@ -181,26 +220,47 @@ class EditorActivity : Activity() {
             setOnClickListener { onClick() }
         }
 
+    private val toolIcons = mapOf(
+        "view" to R.drawable.ic_tool_view, "remove" to R.drawable.ic_tool_remove,
+        "cutout" to R.drawable.ic_tool_cutout, "tap" to R.drawable.ic_tool_tap,
+        "blur" to R.drawable.ic_tool_blur, "move" to R.drawable.ic_tool_move,
+        "layers" to R.drawable.ic_tool_layers, "adjust" to R.drawable.ic_tool_adjust,
+        "filter" to R.drawable.ic_tool_filter, "crop" to R.drawable.ic_tool_crop,
+        "text" to R.drawable.ic_tool_text
+    )
+
     private fun railChip(id: String, label: String) {
-        val chip = TextView(this).apply {
-            text = label
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        val chip = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 rightMargin = dp(8)
             }
-            setOnClickListener { selectTool(id) }
+            padAll(6, 8, 6, 7)
             tag = id
+            setOnClickListener { selectTool(id) }
         }
+        chip.addView(ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(23), dp(23))
+            setImageDrawable(resources.getDrawable(toolIcons[id] ?: R.drawable.ic_tool_view, theme))
+        })
+        chip.addView(TextView(this).apply {
+            text = label; textSize = 10.5f; gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) }
+        })
         rail.addView(chip)
     }
 
     private fun buildRail() {
         rail.removeAllViews()
-        listOf("view" to "Tools", "remove" to "Remove", "cutout" to "Cutout", "tap" to "Tap select",
+        listOf("view" to "Tools", "remove" to "Remove", "cutout" to "Cutout", "tap" to "Tap",
             "blur" to "Blur", "move" to "Move", "layers" to "Layers", "adjust" to "Adjust",
             "filter" to "Filter", "crop" to "Crop", "text" to "Text").forEach { (id, label) -> railChip(id, label) }
         for (i in 0 until rail.childCount) {
-            val chip = rail.getChildAt(i) as TextView
-            chip.styleChip(chip.tag == tool)
+            val chip = rail.getChildAt(i) as LinearLayout
+            val sel = chip.tag == tool
+            chip.background = cardBg(if (sel) Pal.accentSoft else Pal.sunken, if (sel) Pal.accent else Pal.borderQuiet, 14)
+            (chip.getChildAt(0) as ImageView).setColorFilter(if (sel) Pal.accentBright else Pal.textSecondary)
+            (chip.getChildAt(1) as TextView).setTextColor(if (sel) Pal.accentBright else Pal.textSecondary)
         }
     }
 
@@ -240,13 +300,32 @@ class EditorActivity : Activity() {
         buildRail()
     }
 
+    private var panelTarget: LinearLayout? = null
+    private var inSection = false
+
     private fun panelTitle(t: String, sub: String? = null) {
         panel.removeAllViews()
+        panelTarget = null; inSection = false
         panel.addView(TextView(this).apply { text = t; tCardTitle() })
         if (sub != null) panel.addView(TextView(this).apply {
             text = sub; tSecondary()
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) }
         })
+    }
+
+    /** A territory card inside the panel: sunken ground, its own label,
+     *  and every following actionRow lands inside it until the next one. */
+    private fun beginSection(title: String): LinearLayout {
+        val sec = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg(Pal.sunken, Pal.borderQuiet, 16)
+            padAll(12, 10, 12, 12)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
+        }
+        sec.addView(TextView(this).apply { text = title.uppercase(); tSection() })
+        panel.addView(sec)
+        panelTarget = sec; inSection = true
+        return sec
     }
 
     private fun actionRow(vararg views: View) {
@@ -255,7 +334,7 @@ class EditorActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
         }
         views.forEach { row.addView(it) }
-        panel.addView(row)
+        (panelTarget ?: panel).addView(row)
     }
 
     private fun rowBtn(label: String, gold: Boolean, onClick: () -> Unit): TextView =
@@ -266,26 +345,39 @@ class EditorActivity : Activity() {
             setOnClickListener { onClick() }
         }
 
-    private fun sliderRow(label: String, maxV: Int, value: Int, onLive: (Int) -> Unit, onDone: (Int) -> Unit = {}): LinearLayout {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }
+    /** Every slider lives in its own card, with its value shown: no loose
+     *  labels or bare bars on the panel ground (the wrap law). */
+    private fun sliderRow(label: String, maxV: Int, value: Int, onLive: (Int) -> Unit, onDone: (Int) -> Unit = {},
+                          fmt: (Int) -> String = { it.toString() }): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg(if (inSection) Pal.card else Pal.sunken, Pal.borderQuiet, 14)
+            padAll(12, 8, 12, 4)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
         }
-        row.addView(TextView(this).apply {
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        head.addView(TextView(this).apply {
             text = label; tBody(); textSize = 13f
-            layoutParams = LinearLayout.LayoutParams(dp(92), ViewGroup.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
+        val valTv = TextView(this).apply {
+            text = fmt(value); setTextColor(Pal.accentBright); textSize = 13f
+        }
+        head.addView(valTv)
+        card.addView(head)
         val sb = SeekBar(this).apply {
             max = maxV; progress = value; tintSeek()
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { if (fromUser) onLive(p) }
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) { valTv.text = fmt(p); onLive(p) }
+                }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
                 override fun onStopTrackingTouch(s: SeekBar?) { onDone(progress) }
             })
         }
-        row.addView(sb)
-        return row
+        card.addView(sb)
+        return card
     }
 
     private fun showHomePanel() {
@@ -829,6 +921,7 @@ class EditorActivity : Activity() {
     private fun showLayersPanel() {
         panelTitle("Layers",
             "Build a photo out of photos: add a layer, cut its background away here, drag it into place, and pull the gold corner to size and turn it. The base photo is the bottom layer; text always stays on top.")
+        val layerSec = beginSection("Layer")
         actionRow(rowBtn("Add photo layer", true) { pickLayerPhoto() })
         if (view.pLayers.isEmpty()) {
             view.onStrokeEnd = { }
@@ -851,7 +944,7 @@ class EditorActivity : Activity() {
             selRow.addView(chip)
         }
         selScroll.addView(selRow)
-        panel.addView(selScroll)
+        layerSec.addView(selScroll)
 
         val li = view.selectedPLayer
         if (li !in view.pLayers.indices) {
@@ -865,6 +958,7 @@ class EditorActivity : Activity() {
         }
         val layer = view.pLayers[li]
 
+        val brushSec = beginSection("Brush")
         val modeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
@@ -878,28 +972,35 @@ class EditorActivity : Activity() {
             }
             modeRow.addView(chip)
         }
-        panel.addView(modeRow)
+        brushSec.addView(modeRow)
         if (view.layerBrush != 0) {
             val imgW = view.image?.width ?: 1000
-            panel.addView(sliderRow("Brush", 100, ((view.brushRadiusImg / imgW - 0.01f) / 0.11f * 100).toInt().coerceIn(0, 100),
+            brushSec.addView(sliderRow("Brush", 100, ((view.brushRadiusImg / imgW - 0.01f) / 0.11f * 100).toInt().coerceIn(0, 100),
                 onLive = { p -> view.brushRadiusImg = imgW * (0.01f + p / 100f * 0.11f); view.invalidate() }))
         }
 
-        panel.addView(sliderRow("Opacity", 255, layer.opacity,
+        val lookSec = beginSection("Look")
+        lookSec.addView(sliderRow("Opacity", 255, layer.opacity,
             onLive = { p -> layer.opacity = p; view.invalidate() }, onDone = { dirty = true }))
-        panel.addView(sliderRow("Rotate", 360, (layer.rotation + 180f).toInt().coerceIn(0, 360),
-            onLive = { p -> layer.rotation = (p - 180).toFloat(); view.invalidate() }, onDone = { dirty = true }))
-        panel.addView(sliderRow("Feather edge", 30, layer.feather,
+        lookSec.addView(sliderRow("Rotate", 360, (layer.rotation + 180f).toInt().coerceIn(0, 360),
+            onLive = { p -> layer.rotation = (p - 180).toFloat(); view.invalidate() }, onDone = { dirty = true },
+            fmt = { "${it - 180}°" }))
+        lookSec.addView(sliderRow("Feather edge", 30, layer.feather,
             onLive = {}, onDone = { p -> layer.feather = p; layer.effDirty = true; view.invalidate(); dirty = true }))
-        panel.addView(sliderRow("Shadow", 100, layer.shadow,
+        lookSec.addView(sliderRow("Shadow", 100, layer.shadow,
             onLive = { p -> layer.shadow = p; view.invalidate() }, onDone = { dirty = true }))
-        panel.addView(sliderRow("Brightness", 200, layer.bright + 100,
-            onLive = { p -> layer.bright = p - 100; view.invalidate() }, onDone = { dirty = true }))
-        panel.addView(sliderRow("Contrast", 200, layer.contrast + 100,
-            onLive = { p -> layer.contrast = p - 100; view.invalidate() }, onDone = { dirty = true }))
-        panel.addView(sliderRow("Saturation", 200, layer.sat + 100,
-            onLive = { p -> layer.sat = p - 100; view.invalidate() }, onDone = { dirty = true }))
+        val colourSec = beginSection("Colour")
+        colourSec.addView(sliderRow("Brightness", 200, layer.bright + 100,
+            onLive = { p -> layer.bright = p - 100; view.invalidate() }, onDone = { dirty = true },
+            fmt = { "${it - 100}" }))
+        colourSec.addView(sliderRow("Contrast", 200, layer.contrast + 100,
+            onLive = { p -> layer.contrast = p - 100; view.invalidate() }, onDone = { dirty = true },
+            fmt = { "${it - 100}" }))
+        colourSec.addView(sliderRow("Saturation", 200, layer.sat + 100,
+            onLive = { p -> layer.sat = p - 100; view.invalidate() }, onDone = { dirty = true },
+            fmt = { "${it - 100}" }))
 
+        beginSection("Cut")
         val aiReady = Pack.has(this, Pack.ISNET)
         actionRow(
             rowBtn("AI cut layer", aiReady) {
@@ -910,6 +1011,7 @@ class EditorActivity : Activity() {
             },
             rowBtn("Auto cut", false) { applyLayerCutClassical(layer) }
         )
+        beginSection("Arrange")
         actionRow(
             rowBtn(if (layer.flipH) "Unflip" else "Flip", false) { layer.flipH = !layer.flipH; view.invalidate(); dirty = true; showLayersPanel() },
             rowBtn(if (layer.visible) "Hide" else "Show", false) { layer.visible = !layer.visible; view.invalidate(); dirty = true; showLayersPanel() },
