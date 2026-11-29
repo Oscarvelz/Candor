@@ -857,7 +857,7 @@ class EditorActivity : Activity() {
         if (li !in view.pLayers.indices) {
             panel.addView(TextView(this).apply {
                 text = "Tap a layer on the photo, or in the row above, to work on it."
-                setTextColor(Pal.textDim); textSize = 12.5f
+                setTextColor(Pal.textSecondary); textSize = 12.5f
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
             })
             view.onStrokeEnd = { }
