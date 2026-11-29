@@ -197,9 +197,9 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
             val y = toViewY(layer.ny * b.height)
             canvas.drawText(layer.text, x, y, p)
             if (mode == EditMode.TEXT && i == selectedLayer) {
-                val w = p.measureText(layer.text) / 2 + context.dpf(8)
+                val w = p.measureText(layer.text) / 2 + context.dpf(8f)
                 val box = Paint().apply {
-                    style = Paint.Style.STROKE; strokeWidth = context.dpf(1).toFloat()
+                    style = Paint.Style.STROKE; strokeWidth = context.dpf(1f).toFloat()
                     color = Pal.accent; isAntiAlias = true
                     pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f, 8f), 0f)
                 }
@@ -222,7 +222,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
         }
         canvas.drawRect(vx, vy, vx2, vy2, border)
         val handle = Paint().apply { color = Pal.accent; isAntiAlias = true }
-        canvas.drawCircle(vx2, vy2, context.dpf(11).toFloat(), handle)
+        canvas.drawCircle(vx2, vy2, context.dpf(11f).toFloat(), handle)
         val inner = Paint().apply { color = Pal.bgDeep; isAntiAlias = true }
         canvas.drawCircle(vx2, vy2, context.dpf(4.5f).toFloat(), inner)
     }
