@@ -27,7 +27,7 @@ data class TLayer(
     var color: Int
 )
 
-enum class EditMode { VIEW, REMOVE, CUTOUT, CROP, TEXT }
+enum class EditMode { VIEW, REMOVE, CUTOUT, CROP, TEXT, TAP }
 
 /**
  * The one canvas of the editor. Draws the working bitmap fit-centre,
@@ -38,7 +38,7 @@ enum class EditMode { VIEW, REMOVE, CUTOUT, CROP, TEXT }
 class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null) : View(ctx, attrs) {
 
     var image: Bitmap? = null
-        set(v) { field = v; mask = null; alphaMask = null; cutPreview = null; invalidate() }
+        set(v) { field = v; mask = null; alphaMask = null; cutPreview = null; selectMask = null; tapMarker = null; invalidate() }
     var original: Bitmap? = null
     var showOriginal: Boolean = false
         set(v) { field = v; invalidate() }
@@ -54,6 +54,9 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     var mask: Bitmap? = null                  // REMOVE strokes: white on transparent
     var alphaMask: Bitmap? = null             // CUTOUT mask: white keep, black cut
     var cutPreview: Bitmap? = null            // CUTOUT live preview (small)
+    var selectMask: Bitmap? = null            // TAP selection: white = selected
+    var tapMarker: PointF? = null             // TAP last touch, image coordinates
+    var onTapPoint: ((PointF) -> Unit)? = null
     var onStrokeEnd: (() -> Unit)? = null
     var onCropChanged: (() -> Unit)? = null
 
@@ -143,6 +146,25 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
             lastImgPt?.let { drawBrushRing(canvas, it) }
         }
         if (mode == EditMode.CUTOUT) lastImgPt?.let { if (cutPreview != null) drawBrushRing(canvas, it) }
+
+        if (mode == EditMode.TAP && !showOriginal) {
+            selectMask?.let { sm ->
+                val p = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                    alpha = 110
+                    colorFilter = PorterDuffColorFilter(Pal.accentBright, PorterDuff.Mode.SRC_IN)
+                }
+                canvas.drawBitmap(sm, null, f, p)
+            }
+            tapMarker?.let { tp ->
+                val ring = Paint().apply {
+                    style = Paint.Style.STROKE; strokeWidth = context.dpf(2f)
+                    color = Pal.accentBright; isAntiAlias = true
+                }
+                canvas.drawCircle(toViewX(tp.x), toViewY(tp.y), context.dpf(13f), ring)
+                canvas.drawCircle(toViewX(tp.x), toViewY(tp.y), context.dpf(2.5f),
+                    Paint().apply { color = Pal.accentBright; isAntiAlias = true })
+            }
+        }
 
         drawLayers(canvas)
 
@@ -299,6 +321,16 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
                     }
                     MotionEvent.ACTION_UP -> { if (cropDrag != 0) onCropChanged?.invoke(); cropDrag = 0; return true }
                 }
+            }
+            EditMode.TAP -> {
+                if (e.actionMasked == MotionEvent.ACTION_UP) {
+                    val pt = toImage(e.x, e.y)
+                    tapMarker = pt
+                    invalidate()
+                    onTapPoint?.invoke(pt)
+                    return true
+                }
+                return true
             }
             EditMode.TEXT -> {
                 val pt = toImage(e.x, e.y)

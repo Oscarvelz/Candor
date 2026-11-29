@@ -10,8 +10,10 @@ android {
         applicationId = "com.oscarvelz.candor"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
+        // ONNX Runtime ships four ABIs; phones need only the two ARM ones.
+        ndk { abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a")) }
     }
     // One fixed signing key for every build, kept in the repo (debug.p12).
     // Without this, each CI runner invents a new debug key and Android
@@ -38,4 +40,5 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-ktx:1.9.3")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 }

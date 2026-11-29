@@ -189,7 +189,8 @@ class EditorActivity : Activity() {
 
     private fun buildRail() {
         rail.removeAllViews()
-        listOf("view" to "Tools", "remove" to "Remove", "cutout" to "Cutout", "adjust" to "Adjust",
+        listOf("view" to "Tools", "remove" to "Remove", "cutout" to "Cutout", "tap" to "Tap select",
+            "blur" to "Blur", "adjust" to "Adjust",
             "filter" to "Filter", "crop" to "Crop", "text" to "Text").forEach { (id, label) -> railChip(id, label) }
         for (i in 0 until rail.childCount) {
             val chip = rail.getChildAt(i) as TextView
@@ -211,6 +212,8 @@ class EditorActivity : Activity() {
                 refreshCutPreview()
                 showCutoutPanel()
             }
+            "tap" -> { view.mode = EditMode.TAP; showTapPanel() }
+            "blur" -> { view.mode = EditMode.VIEW; showBlurPanel() }
             "adjust" -> { view.mode = EditMode.VIEW; showAdjustPanel() }
             "filter" -> { view.mode = EditMode.VIEW; showFilterPanel() }
             "crop" -> {
@@ -278,14 +281,38 @@ class EditorActivity : Activity() {
     }
 
     private fun showRemovePanel() {
-        panelTitle("Remove", "Paint over the person, object or mark that should disappear, then press Remove it. Works best on small and medium marks over even surroundings.")
+        val ai = Pack.has(this, Pack.MIGAN)
+        panelTitle("Remove",
+            if (ai) "Paint over the person, object or mark that should disappear, then press Remove it (AI). The classical fill stays for tiny marks."
+            else "Paint over the person, object or mark that should disappear, then press Remove it. Works best on small and medium marks over even surroundings. The AI fill arrives with the model pack, on the home screen.")
         val imgW = view.image?.width ?: 1000
         panel.addView(sliderRow("Brush", 100, ((view.brushRadiusImg / imgW - 0.01f) / 0.11f * 100).toInt().coerceIn(0, 100),
             onLive = { p -> view.brushRadiusImg = imgW * (0.01f + p / 100f * 0.11f); view.invalidate() }))
-        val apply = rowBtn("Remove it", true) { applyRemove() }
-        val clear = rowBtn("Clear paint", false) { view.clearMask() }
-        actionRow(clear, apply)
+        if (ai) {
+            actionRow(
+                rowBtn("Clear paint", false) { view.clearMask() },
+                rowBtn("Remove it (AI)", true) { applyRemoveAi() }
+            )
+            actionRow(rowBtn("Classical fill", false) { applyRemove() })
+        } else {
+            val apply = rowBtn("Remove it", true) { applyRemove() }
+            val clear = rowBtn("Clear paint", false) { view.clearMask() }
+            actionRow(clear, apply)
+        }
         view.onStrokeEnd = { }
+    }
+
+    private fun applyRemoveAi() {
+        if (!view.maskHasPaint()) { toast("Paint over something first"); return }
+        val maskBmp = Imaging.copy(view.ensureMask())
+        val src = view.image!!
+        pushHistory()
+        runWork("Removing with AI") {
+            val result = Ai.inpaintAi(this@EditorActivity, src, maskBmp)
+            runOnUiThread {
+                view.image = result; view.clearMask(); dirty = true; refreshHistoryButtons()
+            }
+        }
     }
 
     private fun applyRemove() {
@@ -301,7 +328,17 @@ class EditorActivity : Activity() {
     }
 
     private fun showCutoutPanel() {
-        panelTitle("Cutout", "Auto cut finds the background from the edges. Then erase what is left, or restore what was taken, with the brush.")
+        val aiGeneral = Pack.has(this, Pack.ISNET)
+        val aiPeople = Pack.has(this, Pack.MODNET)
+        panelTitle("Cutout",
+            if (aiGeneral) "AI cut reads the whole photo and keeps the subject. People cut is finer on hair. The classical auto cut and the brushes stay for repairs."
+            else "Auto cut finds the background from the edges. Then erase what is left, or restore what was taken, with the brush. The AI cut arrives with the model pack, on the home screen.")
+        if (aiGeneral) {
+            actionRow(
+                rowBtn("AI cut", true) { applyAiCut(false) },
+                rowBtn("People cut", false) { if (aiPeople) applyAiCut(true) else toast("People cut is part of the pack; it is not on this phone yet") }
+            )
+        }
         panel.addView(sliderRow("Sensitivity", 60, cutTolerance, onLive = {}, onDone = { p ->
             cutTolerance = p.coerceAtLeast(3); autoCut()
         }))
@@ -331,6 +368,16 @@ class EditorActivity : Activity() {
             rowBtn("Apply cut", true) { applyCut() }
         )
         view.onStrokeEnd = { refreshCutPreview() }
+    }
+
+    private fun applyAiCut(people: Boolean) {
+        val src = view.image!!
+        runWork(if (people) "Cutting people out" else "Cutting out with AI") {
+            val m = if (people) Ai.cutoutPeople(this@EditorActivity, src) else Ai.cutoutGeneral(this@EditorActivity, src)
+            runOnUiThread {
+                view.alphaMask = m; refreshCutPreview()
+            }
+        }
     }
 
     private fun autoCut() {
@@ -369,6 +416,14 @@ class EditorActivity : Activity() {
 
     private fun showAdjustPanel() {
         panelTitle("Adjust", "Sharpness is applied when you press Apply.")
+        if (Pack.has(this, Pack.REALESR)) {
+            actionRow(rowBtn("Upscale 4x (AI)", true) { applyUpscale() })
+            panel.addView(TextView(this).apply {
+                text = "Real-ESRGAN: four times the pixels, cleaned as it grows. Photos wider than 1024 are brought to 1024 first, so the result is at most 4096 wide."
+                tSecondary()
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) }
+            })
+        }
         val names = listOf("Brightness", "Contrast", "Saturation", "Warmth", "Fade")
         for (i in 0..4) {
             panel.addView(sliderRow(names[i], 200, adj[i] + 100, onLive = { p -> adj[i] = p - 100; updateAdjustPreview() }))
@@ -381,6 +436,108 @@ class EditorActivity : Activity() {
             rowBtn("Apply", true) { applyAdjust() }
         )
         updateAdjustPreview()
+    }
+
+    private fun applyUpscale() {
+        val src = view.image!!
+        pushHistory()
+        runWork("Upscaling") {
+            val result = Ai.upscale(this@EditorActivity, src)
+            runOnUiThread {
+                view.image = result; dirty = true; refreshHistoryButtons()
+                toast("Upscaled to ${result.width} x ${result.height}")
+            }
+        }
+    }
+
+    // ---------- tap select / blur ----------
+
+    private var blurStrength = 55
+
+    private fun showTapPanel() {
+        val ready = Pack.has(this, Pack.SAM_ENC) && Pack.has(this, Pack.SAM_DEC)
+        if (!ready) {
+            panelTitle("Tap select", "Tap any person or object and Candor selects it for you. This needs the AI model pack; download it from the home screen, it is a separate download so the app itself stays small.")
+            view.onTapPoint = null
+            return
+        }
+        val hasSel = view.selectMask != null
+        panelTitle("Tap select",
+            if (hasSel) "Selected. Remove it, keep only it, or tap again to select something else."
+            else "Tap the person or object you mean. The first tap on a photo takes longer; the photo is read once and every tap after that is quick.")
+        view.onTapPoint = { pt ->
+            val src = view.image!!
+            runWork("Selecting") {
+                try {
+                    val m = Ai.selectTap(this@EditorActivity, src, pt)
+                    runOnUiThread { view.selectMask = m; view.invalidate(); showTapPanel() }
+                } catch (e: Exception) {
+                    runOnUiThread { toast("Selection failed: ${e.message ?: "unknown"}") }
+                }
+            }
+        }
+        if (hasSel) {
+            actionRow(
+                rowBtn("Clear", false) { view.selectMask = null; view.tapMarker = null; view.invalidate(); showTapPanel() },
+                rowBtn("Keep only this", true) {
+                    view.alphaMask = Imaging.copy(view.selectMask!!)
+                    selectTool("cutout")
+                    toast("Selection loaded in Cutout; press Apply cut")
+                }
+            )
+            actionRow(rowBtn("Remove the selection", false) { removeSelection() })
+        }
+    }
+
+    private fun removeSelection() {
+        val sel = view.selectMask ?: return
+        val src = view.image!!
+        // Convert the selection (white on black) into a brush mask (white, alpha = strength).
+        val px = IntArray(sel.width * sel.height); sel.getPixels(px, 0, sel.width, 0, 0, sel.width, sel.height)
+        for (i in px.indices) {
+            val lum = (android.graphics.Color.red(px[i]) + android.graphics.Color.green(px[i]) + android.graphics.Color.blue(px[i])) / 3
+            px[i] = android.graphics.Color.argb(lum, 255, 255, 255)
+        }
+        val maskBmp = Bitmap.createBitmap(sel.width, sel.height, Bitmap.Config.ARGB_8888)
+        maskBmp.setPixels(px, 0, sel.width, 0, 0, sel.width, sel.height)
+        pushHistory()
+        if (Pack.has(this, Pack.MIGAN)) {
+            runWork("Removing with AI") {
+                val result = Ai.inpaintAi(this@EditorActivity, src, maskBmp)
+                runOnUiThread {
+                    view.selectMask = null; view.tapMarker = null
+                    view.image = result; dirty = true; refreshHistoryButtons(); showTapPanel()
+                }
+            }
+        } else {
+            runWork("Removing") {
+                val result = Imaging.inpaint(src, maskBmp)
+                runOnUiThread {
+                    view.selectMask = null; view.tapMarker = null
+                    view.image = result; dirty = true; refreshHistoryButtons(); showTapPanel()
+                }
+            }
+        }
+    }
+
+    private fun showBlurPanel() {
+        if (!Pack.has(this, Pack.DEPTH)) {
+            panelTitle("Portrait blur", "The background melts away and the subject stays sharp, guided by a depth model, with faces protected. This needs the AI model pack; download it from the home screen.")
+            return
+        }
+        panelTitle("Portrait blur", "Depth-guided background blur. Faces are detected and kept sharp, even where the depth map is unsure.")
+        panel.addView(sliderRow("Strength", 100, blurStrength, onLive = { p -> blurStrength = p }))
+        actionRow(rowBtn("Apply blur", true) { applyBlur() })
+    }
+
+    private fun applyBlur() {
+        val src = view.image!!
+        val s = blurStrength / 100f
+        pushHistory()
+        runWork("Blurring the background") {
+            val result = Ai.portraitBlur(this@EditorActivity, src, s)
+            runOnUiThread { view.image = result; dirty = true; refreshHistoryButtons() }
+        }
     }
 
     private fun applyAdjust() {
