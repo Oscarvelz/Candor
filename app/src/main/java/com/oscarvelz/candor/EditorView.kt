@@ -27,7 +27,7 @@ data class TLayer(
     var color: Int
 )
 
-enum class EditMode { VIEW, REMOVE, CUTOUT, CROP, TEXT, TAP, MOVE }
+enum class EditMode { VIEW, REMOVE, CUTOUT, CROP, TEXT, TAP, MOVE, LAYERS }
 
 /**
  * The one canvas of the editor. Draws the working bitmap fit-centre,
@@ -72,6 +72,18 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     val layers = mutableListOf<TLayer>()
     var selectedLayer: Int = -1
     var onLayerSelected: ((Int) -> Unit)? = null
+
+    // Photo layers (PhotoLayers architecture): drawn above the base
+    // photo, below the text layers, in list order (first = bottom).
+    val pLayers = mutableListOf<PLayer>()
+    var selectedPLayer: Int = -1
+    var layerBrush: Int = 0               // 0 = move, 1 = erase, 2 = restore
+    var onPLayerSelected: ((Int) -> Unit)? = null
+    var onPLayerChanged: (() -> Unit)? = null
+    private var pDragMode = 0             // 1 = move, 2 = scale/rotate handle
+    private var pDragLast: PointF? = null
+    private var pHandle: FloatArray? = null  // dist0, ang0, scale0, rot0
+    private var pLastLocal: PointF? = null
 
     private val imgPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val strokePaint = Paint().apply {
@@ -150,6 +162,35 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
             val p = Paint(Paint.FILTER_BITMAP_FLAG)
             previewMatrix?.let { p.colorFilter = ColorMatrixColorFilter(it) }
             canvas.drawBitmap(src, null, f, p)
+        }
+
+        if (!showOriginal && pLayers.isNotEmpty()) {
+            canvas.save()
+            canvas.translate(f.left, f.top)
+            val s = scaleNow(); canvas.scale(s, s)
+            for (l in pLayers) Layers.drawLayer(canvas, l)
+            canvas.restore()
+            if (mode == EditMode.LAYERS && selectedPLayer in pLayers.indices) {
+                val l = pLayers[selectedPLayer]
+                val corners = listOf(
+                    l.toBase(0f, 0f), l.toBase(l.bitmap.width.toFloat(), 0f),
+                    l.toBase(l.bitmap.width.toFloat(), l.bitmap.height.toFloat()),
+                    l.toBase(0f, l.bitmap.height.toFloat()))
+                val frame = Paint().apply {
+                    style = Paint.Style.STROKE; strokeWidth = context.dpf(1.2f)
+                    color = Pal.accent; isAntiAlias = true
+                    pathEffect = android.graphics.DashPathEffect(floatArrayOf(9f, 7f), 0f)
+                }
+                for (i in corners.indices) {
+                    val a = corners[i]; val b2 = corners[(i + 1) % corners.size]
+                    canvas.drawLine(toViewX(a.x), toViewY(a.y), toViewX(b2.x), toViewY(b2.y), frame)
+                }
+                val hp = l.handlePoint()
+                canvas.drawCircle(toViewX(hp.x), toViewY(hp.y), context.dpf(11f),
+                    Paint().apply { color = Pal.accent; isAntiAlias = true })
+                canvas.drawCircle(toViewX(hp.x), toViewY(hp.y), context.dpf(4.5f),
+                    Paint().apply { color = Pal.bgDeep; isAntiAlias = true })
+            }
         }
 
         if (mode == EditMode.REMOVE && mask != null && !showOriginal) {
@@ -264,11 +305,12 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
         canvas.drawCircle(vx2, vy2, context.dpf(4.5f).toFloat(), inner)
     }
 
-    /** Flatten working bitmap + text layers into one export bitmap. */
+    /** Flatten working bitmap + photo layers + text layers into one export bitmap. */
     fun flatten(): Bitmap {
         val b = image!!
         val out = Imaging.copy(b)
         val c = Canvas(out)
+        for (l in pLayers) Layers.drawLayer(c, l)
         for (layer in layers) {
             val p = layerPaint(layer, true, b.height)
             c.drawText(layer.text, layer.nx * b.width, layer.ny * b.height, p)
@@ -355,6 +397,104 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
                         return true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { moveLast = null; return true }
+                }
+                return true
+            }
+            EditMode.LAYERS -> {
+                val pt = toImage(e.x, e.y)
+                val li = selectedPLayer
+                if (layerBrush != 0) {
+                    if (li !in pLayers.indices) return true
+                    val layer = pLayers[li]
+                    val mask = layer.alphaMask ?: Bitmap.createBitmap(
+                        layer.bitmap.width, layer.bitmap.height, Bitmap.Config.ARGB_8888
+                    ).apply { eraseColor(Color.WHITE) }.also { layer.alphaMask = it }
+                    val local = layer.toLocal(pt.x, pt.y)
+                    val mc = Canvas(mask)
+                    val r = brushRadiusImg / max(layer.scale, 0.01f)
+                    val mp = Paint().apply {
+                        color = if (layerBrush == 1) Color.BLACK else Color.WHITE
+                        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
+                        strokeWidth = r * 2; isAntiAlias = true
+                    }
+                    when (e.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            parent?.requestDisallowInterceptTouchEvent(true)
+                            mc.drawCircle(local.x, local.y, r, Paint(mp).apply { style = Paint.Style.FILL })
+                            pLastLocal = local
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val lp = pLastLocal
+                            if (lp != null) mc.drawLine(lp.x, lp.y, local.x, local.y, mp)
+                            pLastLocal = local
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> pLastLocal = null
+                    }
+                    layer.effDirty = true
+                    invalidate(); return true
+                }
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        pDragMode = 0
+                        if (li in pLayers.indices) {
+                            val layer = pLayers[li]
+                            val hp = layer.handlePoint()
+                            val hvx = toViewX(hp.x); val hvy = toViewY(hp.y)
+                            val distH = kotlin.math.hypot((e.x - hvx).toDouble(), (e.y - hvy).toDouble())
+                            if (distH < context.dpf(34f)) {
+                                val cvx = toViewX(layer.cx); val cvy = toViewY(layer.cy)
+                                val d0 = kotlin.math.hypot((e.x - cvx).toDouble(), (e.y - cvy).toDouble()).toFloat()
+                                val a0 = Math.toDegrees(kotlin.math.atan2((e.y - cvy).toDouble(), (e.x - cvx).toDouble())).toFloat()
+                                pHandle = floatArrayOf(max(d0, 1f), a0, layer.scale, layer.rotation)
+                                pDragMode = 2
+                                return true
+                            }
+                        }
+                        for (i in pLayers.indices.reversed()) {
+                            val layer = pLayers[i]
+                            if (layer.visible && layer.hit(pt.x, pt.y)) {
+                                if (selectedPLayer != i) {
+                                    selectedPLayer = i
+                                    onPLayerSelected?.invoke(i)
+                                }
+                                pDragMode = 1
+                                pDragLast = pt
+                                invalidate(); return true
+                            }
+                        }
+                        if (selectedPLayer != -1) { selectedPLayer = -1; onPLayerSelected?.invoke(-1) }
+                        invalidate(); return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (li !in pLayers.indices) return true
+                        val layer = pLayers[li]
+                        if (pDragMode == 1) {
+                            val lp = pDragLast
+                            if (lp != null) {
+                                layer.cx += pt.x - lp.x
+                                layer.cy += pt.y - lp.y
+                            }
+                            pDragLast = pt
+                            invalidate()
+                        } else if (pDragMode == 2) {
+                            val h = pHandle
+                            if (h != null) {
+                                val cvx = toViewX(layer.cx); val cvy = toViewY(layer.cy)
+                                val d = kotlin.math.hypot((e.x - cvx).toDouble(), (e.y - cvy).toDouble()).toFloat()
+                                val a = Math.toDegrees(kotlin.math.atan2((e.y - cvy).toDouble(), (e.x - cvx).toDouble())).toFloat()
+                                layer.scale = (h[2] * d / h[0]).coerceIn(0.02f, 20f)
+                                layer.rotation = h[3] + (a - h[1])
+                            }
+                            invalidate()
+                        }
+                        return true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (pDragMode != 0) onPLayerChanged?.invoke()
+                        pDragMode = 0; pHandle = null; pDragLast = null
+                        return true
+                    }
                 }
                 return true
             }

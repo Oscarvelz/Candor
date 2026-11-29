@@ -32,7 +32,8 @@ object Drafts {
         return if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
     }
 
-    fun save(ctx: Context, id: String?, work: Bitmap, orig: Bitmap, layers: List<TLayer>): String {
+    fun save(ctx: Context, id: String?, work: Bitmap, orig: Bitmap, layers: List<TLayer>,
+             players: List<PLayer> = emptyList()): String {
         val useId = id ?: System.currentTimeMillis().toString()
         val dir = File(root(ctx), useId).apply { mkdirs() }
         fun write(name: String, b: Bitmap, fmt: Bitmap.CompressFormat, q: Int) {
@@ -42,8 +43,58 @@ object Drafts {
         write("orig.png", orig, Bitmap.CompressFormat.PNG, 100)
         write("thumb.jpg", Imaging.scaled(work, 400), Bitmap.CompressFormat.JPEG, 80)
         File(dir, "layers.json").writeText(layersToJson(layers))
+        // Photo layers: pixels as PNGs, transforms and settings as JSON.
+        for (pl in players) {
+            write("pl-${pl.id}.png", pl.bitmap, Bitmap.CompressFormat.PNG, 100)
+            write("pl-${pl.id}-src.png", pl.srcBitmap, Bitmap.CompressFormat.PNG, 100)
+            pl.alphaMask?.let { write("pl-${pl.id}-mask.png", it, Bitmap.CompressFormat.PNG, 100) }
+        }
+        File(dir, "players.json").writeText(playersToJson(players))
         File(dir, "ts.txt").writeText(System.currentTimeMillis().toString())
         return useId
+    }
+
+    fun loadPlayers(d: Draft): MutableList<PLayer> {
+        val f = File(d.dir, "players.json")
+        if (!f.exists()) return mutableListOf()
+        return try {
+            val arr = JSONArray(f.readText())
+            val out = mutableListOf<PLayer>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val id = o.getLong("id")
+                val bmp = BitmapFactory.decodeFile(File(d.dir, "pl-$id.png").absolutePath) ?: continue
+                val src = BitmapFactory.decodeFile(File(d.dir, "pl-$id-src.png").absolutePath) ?: bmp
+                val maskF = File(d.dir, "pl-$id-mask.png")
+                val mask = if (maskF.exists()) BitmapFactory.decodeFile(maskF.absolutePath) else null
+                out.add(PLayer(
+                    id = id, name = o.optString("name", "Layer"),
+                    bitmap = bmp, srcBitmap = src, alphaMask = mask,
+                    cx = o.getDouble("cx").toFloat(), cy = o.getDouble("cy").toFloat(),
+                    scale = o.getDouble("scale").toFloat(), rotation = o.getDouble("rotation").toFloat(),
+                    opacity = o.optInt("opacity", 255), visible = o.optBoolean("visible", true),
+                    flipH = o.optBoolean("flipH", false), feather = o.optInt("feather", 0),
+                    shadow = o.optInt("shadow", 0), bright = o.optInt("bright", 0),
+                    contrast = o.optInt("contrast", 0), sat = o.optInt("sat", 0)
+                ))
+            }
+            out
+        } catch (e: Exception) { mutableListOf() }
+    }
+
+    fun playersToJson(players: List<PLayer>): String {
+        val arr = JSONArray()
+        for (pl in players) {
+            arr.put(JSONObject().apply {
+                put("id", pl.id); put("name", pl.name)
+                put("cx", pl.cx.toDouble()); put("cy", pl.cy.toDouble())
+                put("scale", pl.scale.toDouble()); put("rotation", pl.rotation.toDouble())
+                put("opacity", pl.opacity); put("visible", pl.visible); put("flipH", pl.flipH)
+                put("feather", pl.feather); put("shadow", pl.shadow)
+                put("bright", pl.bright); put("contrast", pl.contrast); put("sat", pl.sat)
+            })
+        }
+        return arr.toString()
     }
 
     fun loadWork(d: Draft): Bitmap? = BitmapFactory.decodeFile(File(d.dir, "work.png").absolutePath)

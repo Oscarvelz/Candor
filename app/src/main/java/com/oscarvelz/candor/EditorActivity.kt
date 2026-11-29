@@ -83,8 +83,10 @@ class EditorActivity : Activity() {
                     if (w != null && o != null) {
                         original = o
                         val layers = Drafts.loadLayers(d)
+                        val pLayers = Drafts.loadPlayers(d)
                         runOnUiThread {
                             view.original = o; view.image = w; view.layers.clear(); view.layers.addAll(layers)
+                            view.pLayers.clear(); view.pLayers.addAll(pLayers)
                             selectTool(startTool)
                         }
                         return@runWork
@@ -137,6 +139,8 @@ class EditorActivity : Activity() {
         view = EditorView(this)
         view.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         view.onLayerSelected = { runOnUiThread { if (tool == "text") showTextPanel() } }
+        view.onPLayerSelected = { runOnUiThread { if (tool == "layers") showLayersPanel() } }
+        view.onPLayerChanged = { dirty = true }
         root.addView(view)
 
         panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; padAll(14, 8, 14, 6) }
@@ -192,7 +196,7 @@ class EditorActivity : Activity() {
     private fun buildRail() {
         rail.removeAllViews()
         listOf("view" to "Tools", "remove" to "Remove", "cutout" to "Cutout", "tap" to "Tap select",
-            "blur" to "Blur", "move" to "Move", "adjust" to "Adjust",
+            "blur" to "Blur", "move" to "Move", "layers" to "Layers", "adjust" to "Adjust",
             "filter" to "Filter", "crop" to "Crop", "text" to "Text").forEach { (id, label) -> railChip(id, label) }
         for (i in 0 until rail.childCount) {
             val chip = rail.getChildAt(i) as TextView
@@ -221,6 +225,7 @@ class EditorActivity : Activity() {
                 view.moveScale = 1f; view.moveDx = 0f; view.moveDy = 0f; moveBg = null
                 view.invalidate(); showMovePanel()
             }
+            "layers" -> { view.mode = EditMode.LAYERS; showLayersPanel() }
             "adjust" -> { view.mode = EditMode.VIEW; showAdjustPanel() }
             "filter" -> { view.mode = EditMode.VIEW; showFilterPanel() }
             "crop" -> {
@@ -718,6 +723,10 @@ class EditorActivity : Activity() {
                     layer.nx = 1f - oldNy; layer.ny = oldNx
                     layer.sizeFrac = layer.sizeFrac * b.height / b.width
                 }
+                for (pl in view.pLayers) {
+                    val ncx = b.height - pl.cy; val ncy = pl.cx
+                    pl.cx = ncx; pl.cy = ncy; pl.rotation += 90f
+                }
                 original = original?.let {
                     Bitmap.createBitmap(it, 0, 0, it.width, it.height, m, true)
                 }
@@ -737,6 +746,9 @@ class EditorActivity : Activity() {
             val flipped = Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
             runOnUiThread {
                 for (layer in view.layers) layer.nx = 1f - layer.nx
+                for (pl in view.pLayers) {
+                    pl.cx = b.width - pl.cx; pl.rotation = -pl.rotation; pl.flipH = !pl.flipH
+                }
                 view.image = flipped; dirty = true; refreshHistoryButtons()
             }
         }
@@ -762,9 +774,202 @@ class EditorActivity : Activity() {
                     }
                 }
                 view.layers.clear(); view.layers.addAll(kept)
+                val keptP = mutableListOf<PLayer>()
+                for (pl in view.pLayers) {
+                    pl.cx -= l; pl.cy -= t
+                    if (pl.cx in -w * 0.25f..w * 1.25f && pl.cy in -h * 0.25f..h * 1.25f) keptP.add(pl)
+                }
+                view.pLayers.clear(); view.pLayers.addAll(keptP)
                 view.image = cropped
                 view.cropRect = RectF(0f, 0f, cropped.width.toFloat(), cropped.height.toFloat())
                 dirty = true; refreshHistoryButtons()
+            }
+        }
+    }
+
+    // ---------- photo layers (PhotoLayers architecture, upgraded) ----------
+
+    private val layerPickReq = 77
+
+    private fun pickLayerPhoto() {
+        startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).apply { type = "image/*" }, layerPickReq)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == layerPickReq && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            runWork("Adding layer") {
+                val bmp = decodeUri(uri)
+                runOnUiThread {
+                    if (bmp != null) addPLayer(bmp) else toast("Could not open that photo")
+                }
+            }
+        }
+    }
+
+    private fun addPLayer(srcRaw: Bitmap) {
+        if (view.pLayers.size >= 12) { toast("Twelve layers is the working limit on a phone"); return }
+        val base = view.image ?: return
+        val src = Imaging.scaled(srcRaw, 1600)
+        val scale = if (src.width >= src.height) 0.7f * base.width / src.width
+        else 0.7f * base.height / src.height
+        val layer = PLayer(
+            id = System.nanoTime(), name = "Layer ${view.pLayers.size + 1}",
+            bitmap = src, srcBitmap = Imaging.copy(src), alphaMask = null,
+            cx = base.width / 2f, cy = base.height / 2f, scale = scale, rotation = 0f
+        )
+        view.pLayers.add(layer)
+        view.selectedPLayer = view.pLayers.lastIndex
+        dirty = true
+        view.invalidate()
+        showLayersPanel()
+    }
+
+    private fun showLayersPanel() {
+        panelTitle("Layers",
+            "Build a photo out of photos: add a layer, cut its background away here, drag it into place, and pull the gold corner to size and turn it. The base photo is the bottom layer; text always stays on top.")
+        actionRow(rowBtn("Add photo layer", true) { pickLayerPhoto() })
+        if (view.pLayers.isEmpty()) {
+            view.onStrokeEnd = { }
+            return
+        }
+        // Layer selector: top of the stack first.
+        val selScroll = HorizontalScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+            isHorizontalScrollBarEnabled = false
+        }
+        val selRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (i in view.pLayers.indices.reversed()) {
+            val l = view.pLayers[i]
+            val chip = TextView(this).apply {
+                text = (if (l.visible) "" else "(hidden) ") + l.name
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }
+                styleChip(view.selectedPLayer == i)
+                setOnClickListener { view.selectedPLayer = i; view.invalidate(); showLayersPanel() }
+            }
+            selRow.addView(chip)
+        }
+        selScroll.addView(selRow)
+        panel.addView(selScroll)
+
+        val li = view.selectedPLayer
+        if (li !in view.pLayers.indices) {
+            panel.addView(TextView(this).apply {
+                text = "Tap a layer on the photo, or in the row above, to work on it."
+                setTextColor(Pal.textDim); textSize = 12.5f
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
+            })
+            view.onStrokeEnd = { }
+            return
+        }
+        val layer = view.pLayers[li]
+
+        val modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
+        }
+        listOf(0 to "Move", 1 to "Erase", 2 to "Restore").forEach { (m, label) ->
+            val chip = TextView(this).apply {
+                text = label
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
+                styleChip(view.layerBrush == m)
+                setOnClickListener { view.layerBrush = m; showLayersPanel() }
+            }
+            modeRow.addView(chip)
+        }
+        panel.addView(modeRow)
+        if (view.layerBrush != 0) {
+            val imgW = view.image?.width ?: 1000
+            panel.addView(sliderRow("Brush", 100, ((view.brushRadiusImg / imgW - 0.01f) / 0.11f * 100).toInt().coerceIn(0, 100),
+                onLive = { p -> view.brushRadiusImg = imgW * (0.01f + p / 100f * 0.11f); view.invalidate() }))
+        }
+
+        panel.addView(sliderRow("Opacity", 255, layer.opacity,
+            onLive = { p -> layer.opacity = p; view.invalidate() }, onDone = { dirty = true }))
+        panel.addView(sliderRow("Rotate", 360, (layer.rotation + 180f).toInt().coerceIn(0, 360),
+            onLive = { p -> layer.rotation = (p - 180).toFloat(); view.invalidate() }, onDone = { dirty = true }))
+        panel.addView(sliderRow("Feather edge", 30, layer.feather,
+            onLive = {}, onDone = { p -> layer.feather = p; layer.effDirty = true; view.invalidate(); dirty = true }))
+        panel.addView(sliderRow("Shadow", 100, layer.shadow,
+            onLive = { p -> layer.shadow = p; view.invalidate() }, onDone = { dirty = true }))
+        panel.addView(sliderRow("Brightness", 200, layer.bright + 100,
+            onLive = { p -> layer.bright = p - 100; view.invalidate() }, onDone = { dirty = true }))
+        panel.addView(sliderRow("Contrast", 200, layer.contrast + 100,
+            onLive = { p -> layer.contrast = p - 100; view.invalidate() }, onDone = { dirty = true }))
+        panel.addView(sliderRow("Saturation", 200, layer.sat + 100,
+            onLive = { p -> layer.sat = p - 100; view.invalidate() }, onDone = { dirty = true }))
+
+        val aiReady = Pack.has(this, Pack.ISNET)
+        actionRow(
+            rowBtn("AI cut layer", aiReady) {
+                if (aiReady) applyLayerCut(layer, false) else toast("The AI cut arrives with the model pack, on the home screen")
+            },
+            rowBtn("People cut", false) {
+                if (Pack.has(this, Pack.MODNET)) applyLayerCut(layer, true) else toast("People cut is part of the pack; it is not on this phone yet")
+            },
+            rowBtn("Auto cut", false) { applyLayerCutClassical(layer) }
+        )
+        actionRow(
+            rowBtn(if (layer.flipH) "Unflip" else "Flip", false) { layer.flipH = !layer.flipH; view.invalidate(); dirty = true; showLayersPanel() },
+            rowBtn(if (layer.visible) "Hide" else "Show", false) { layer.visible = !layer.visible; view.invalidate(); dirty = true; showLayersPanel() },
+            rowBtn("Duplicate", false) { duplicatePLayer(li) }
+        )
+        actionRow(
+            rowBtn("Down", false) {
+                if (li > 0) { view.pLayers.removeAt(li); view.pLayers.add(li - 1, layer); view.selectedPLayer = li - 1; view.invalidate(); dirty = true; showLayersPanel() }
+            },
+            rowBtn("Up", false) {
+                if (li < view.pLayers.lastIndex) { view.pLayers.removeAt(li); view.pLayers.add(li + 1, layer); view.selectedPLayer = li + 1; view.invalidate(); dirty = true; showLayersPanel() }
+            },
+            rowBtn("Delete", false) {
+                AlertDialog.Builder(this)
+                    .setMessage("Remove ${layer.name}?")
+                    .setPositiveButton("Remove") { _, _ ->
+                        view.pLayers.removeAt(li)
+                        view.selectedPLayer = min(view.selectedPLayer, view.pLayers.lastIndex)
+                        view.invalidate(); dirty = true; showLayersPanel()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        )
+        view.onStrokeEnd = { }
+    }
+
+    private fun duplicatePLayer(li: Int) {
+        val l = view.pLayers[li]
+        val copy = PLayer(
+            id = System.nanoTime(), name = l.name + " copy",
+            bitmap = Imaging.copy(l.bitmap), srcBitmap = Imaging.copy(l.srcBitmap),
+            alphaMask = l.alphaMask?.let { Imaging.copy(it) },
+            cx = l.cx + 40f, cy = l.cy + 40f, scale = l.scale, rotation = l.rotation,
+            opacity = l.opacity, visible = l.visible, flipH = l.flipH,
+            feather = l.feather, shadow = l.shadow,
+            bright = l.bright, contrast = l.contrast, sat = l.sat
+        )
+        view.pLayers.add(li + 1, copy)
+        view.selectedPLayer = li + 1
+        view.invalidate(); dirty = true; showLayersPanel()
+    }
+
+    private fun applyLayerCut(layer: PLayer, people: Boolean) {
+        runWork(if (people) "Cutting the layer's people" else "Cutting the layer") {
+            val m = if (people) Ai.cutoutPeople(this@EditorActivity, layer.bitmap)
+            else Ai.cutoutGeneral(this@EditorActivity, layer.bitmap)
+            runOnUiThread {
+                Layers.composeCut(layer, m); view.invalidate(); dirty = true
+                toast("Background cut from ${layer.name}. Erase and Restore repair it.")
+            }
+        }
+    }
+
+    private fun applyLayerCutClassical(layer: PLayer) {
+        runWork("Cutting the layer") {
+            val m = Imaging.autoCutMask(layer.bitmap, 26)
+            runOnUiThread {
+                Layers.composeCut(layer, m); view.invalidate(); dirty = true
+                toast("Background cut from ${layer.name}. Erase and Restore repair it.")
             }
         }
     }
@@ -940,10 +1145,11 @@ class EditorActivity : Activity() {
         val img = view.image ?: return
         val orig = original ?: return
         val layersCopy = view.layers.map { it.copy() }
+        val playersCopy = view.pLayers.toList()
         val id = draftId
         executor.execute {
             try {
-                draftId = Drafts.save(this@EditorActivity, id, img, orig, layersCopy)
+                draftId = Drafts.save(this@EditorActivity, id, img, orig, layersCopy, playersCopy)
             } catch (e: Exception) { /* draft is best-effort */ }
         }
     }

@@ -81,6 +81,7 @@ class MainActivity : ComponentActivity() {
             Triple("Cutout", "Take the background away", "cutout"),
             Triple("Tap select", "Touch what you mean", "tap"),
             Triple("Portrait blur", "Background melts away", "blur"),
+            Triple("Layers", "Build with photos", "layers"),
             Triple("Enhance", "Light, colour, sharpness", "adjust"),
             Triple("Filters", "Six house looks", "filter"),
             Triple("Edit photo", "Every tool, one canvas", "view"),
@@ -111,7 +112,7 @@ class MainActivity : ComponentActivity() {
         })
 
         col.addView(TextView(this).apply {
-            text = "Candor 1.1.1 · No account, no credits, no subscription.\nEvery photo is processed on this phone."
+            text = "Candor 1.2 · No account, no credits, no subscription.\nEvery photo is processed on this phone."
             tSecondary(); textSize = 12f
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(28) }
         })
