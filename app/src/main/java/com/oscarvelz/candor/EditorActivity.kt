@@ -1,0 +1,787 @@
+package com.oscarvelz.candor
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.RectF
+import android.media.ExifInterface
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.min
+
+class EditorActivity : Activity() {
+
+    companion object {
+        const val EXTRA_URI = "uri"
+        const val EXTRA_TOOL = "tool"
+        const val EXTRA_DRAFT = "draft"
+    }
+
+    private lateinit var view: EditorView
+    private lateinit var panel: LinearLayout
+    private lateinit var rail: LinearLayout
+    private lateinit var progressWrap: FrameLayout
+    private lateinit var progressLabel: TextView
+    private lateinit var undoBtn: TextView
+    private lateinit var redoBtn: TextView
+
+    private val executor = Executors.newSingleThreadExecutor()
+    private var original: Bitmap? = null
+    private var draftId: String? = null
+    private var dirty = false
+    private var tool = "view"
+
+    private lateinit var histDir: File
+    private val undoFiles = mutableListOf<File>()
+    private val redoFiles = mutableListOf<File>()
+
+    // adjust state: brightness, contrast, saturation, warmth, fade, sharpness
+    private val adj = intArrayOf(0, 0, 0, 0, 0, 0)
+    private var filterIdx = 0
+    private var cutTolerance = 22
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        histDir = File(cacheDir, "hist-${System.currentTimeMillis()}").apply { mkdirs() }
+        buildUi()
+        val draftIdExtra = intent.getStringExtra(EXTRA_DRAFT)
+        val uriStr = intent.getStringExtra(EXTRA_URI)
+        val startTool = intent.getStringExtra(EXTRA_TOOL) ?: "view"
+        runWork("Opening photo") {
+            if (draftIdExtra != null) {
+                val d = Drafts.list(this).firstOrNull { it.id == draftIdExtra }
+                if (d != null) {
+                    draftId = d.id
+                    val w = Drafts.loadWork(d); val o = Drafts.loadOrig(d)
+                    if (w != null && o != null) {
+                        original = o
+                        val layers = Drafts.loadLayers(d)
+                        runOnUiThread {
+                            view.original = o; view.image = w; view.layers.clear(); view.layers.addAll(layers)
+                            selectTool(startTool)
+                        }
+                        return@runWork
+                    }
+                }
+            }
+            if (uriStr != null) {
+                val bmp = decodeUri(Uri.parse(uriStr))
+                if (bmp != null) {
+                    original = bmp
+                    runOnUiThread { view.original = bmp; view.image = Imaging.copy(bmp); selectTool(startTool) }
+                } else runOnUiThread { toast("Could not open that photo"); finish() }
+            } else runOnUiThread { finish() }
+        }
+    }
+
+    // ---------- UI ----------
+
+    private fun buildUi() {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Pal.bg) }
+
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            padAll(12, 10, 12, 6)
+        }
+        val back = TextView(this).apply { text = "‹"; textSize = 30f; setTextColor(Pal.text); padAll(6, 0, 10, 4) }
+        back.setOnClickListener { exitEditor() }
+        top.addView(back)
+        top.addView(TextView(this).apply {
+            text = "CANDOR"; tSection(); textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        undoBtn = barBtn("Undo") { undo() }
+        redoBtn = barBtn("Redo") { redo() }
+        top.addView(undoBtn); top.addView(redoBtn)
+        val compare = barBtn("Before") {}
+        compare.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> view.showOriginal = true
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> view.showOriginal = false
+            }
+            true
+        }
+        top.addView(compare)
+        val save = TextView(this).apply { text = "Save"; styleGoldButton(); textSize = 14f }
+        save.setOnClickListener { export() }
+        top.addView(save)
+        root.addView(top)
+
+        view = EditorView(this)
+        view.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        view.onLayerSelected = { runOnUiThread { if (tool == "text") showTextPanel() } }
+        root.addView(view)
+
+        panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; padAll(14, 8, 14, 6) }
+        root.addView(ScrollView(this).apply {
+            addView(panel)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            isFillViewport = false
+        })
+
+        rail = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; padAll(10, 6, 10, 12) }
+        root.addView(HorizontalScrollView(this).apply { addView(rail); isHorizontalScrollBarEnabled = false })
+
+        progressWrap = FrameLayout(this).apply {
+            setBackgroundColor(0xB3000000.toInt()); visibility = View.GONE
+            val inner = LinearLayout(this@EditorActivity).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            }
+            inner.addView(ProgressBar(this@EditorActivity).apply {
+                indeterminateTintList = android.content.res.ColorStateList.valueOf(Pal.accent)
+            })
+            progressLabel = TextView(this@EditorActivity).apply { tBody(); gravity = Gravity.CENTER; text = "Working" }
+            inner.addView(progressLabel)
+            addView(inner, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        }
+        val frame = FrameLayout(this)
+        frame.addView(root)
+        frame.addView(progressWrap, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setContentView(frame)
+        refreshHistoryButtons()
+    }
+
+    private fun barBtn(label: String, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            text = label; styleGhostButton(); textSize = 12.5f
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = dp(6)
+            }
+            setOnClickListener { onClick() }
+        }
+
+    private fun railChip(id: String, label: String) {
+        val chip = TextView(this).apply {
+            text = label
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = dp(8)
+            }
+            setOnClickListener { selectTool(id) }
+            tag = id
+        }
+        rail.addView(chip)
+    }
+
+    private fun buildRail() {
+        rail.removeAllViews()
+        listOf("view" to "Tools", "remove" to "Remove", "cutout" to "Cutout", "adjust" to "Adjust",
+            "filter" to "Filter", "crop" to "Crop", "text" to "Text").forEach { (id, label) -> railChip(id, label) }
+        for (i in 0 until rail.childCount) {
+            val chip = rail.getChildAt(i) as TextView
+            chip.styleChip(chip.tag == tool)
+        }
+    }
+
+    // ---------- tools ----------
+
+    private fun selectTool(id: String) {
+        tool = id
+        view.previewMatrix = null
+        filterIdx = 0
+        when (id) {
+            "remove" -> { view.mode = EditMode.REMOVE; showRemovePanel() }
+            "cutout" -> {
+                view.mode = EditMode.CUTOUT
+                view.ensureAlphaMask(original?.let { Imaging.hasTransparency(view.image!!) } ?: false)
+                refreshCutPreview()
+                showCutoutPanel()
+            }
+            "adjust" -> { view.mode = EditMode.VIEW; showAdjustPanel() }
+            "filter" -> { view.mode = EditMode.VIEW; showFilterPanel() }
+            "crop" -> {
+                view.mode = EditMode.CROP
+                val b = view.image!!
+                if (view.cropRect == null) view.cropRect = RectF(0f, 0f, b.width.toFloat(), b.height.toFloat())
+                view.invalidate(); showCropPanel()
+            }
+            "text" -> { view.mode = EditMode.TEXT; showTextPanel() }
+            else -> { view.mode = EditMode.VIEW; showHomePanel() }
+        }
+        buildRail()
+    }
+
+    private fun panelTitle(t: String, sub: String? = null) {
+        panel.removeAllViews()
+        panel.addView(TextView(this).apply { text = t; tCardTitle() })
+        if (sub != null) panel.addView(TextView(this).apply {
+            text = sub; tSecondary()
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) }
+        })
+    }
+
+    private fun actionRow(vararg views: View) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
+        }
+        views.forEach { row.addView(it) }
+        panel.addView(row)
+    }
+
+    private fun rowBtn(label: String, gold: Boolean, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            text = label
+            if (gold) styleGoldButton() else styleGhostButton()
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
+            setOnClickListener { onClick() }
+        }
+
+    private fun sliderRow(label: String, maxV: Int, value: Int, onLive: (Int) -> Unit, onDone: (Int) -> Unit = {}): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }
+        }
+        row.addView(TextView(this).apply {
+            text = label; tBody(); textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(dp(92), ViewGroup.LayoutParams.WRAP_CONTENT)
+        })
+        val sb = SeekBar(this).apply {
+            max = maxV; progress = value; tintSeek()
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { if (fromUser) onLive(p) }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) { onDone(progress) }
+            })
+        }
+        row.addView(sb)
+        return row
+    }
+
+    private fun showHomePanel() {
+        panelTitle("Your tools", "Paint, cut, adjust, write. Everything happens on this phone, nothing is uploaded.")
+    }
+
+    private fun showRemovePanel() {
+        panelTitle("Remove", "Paint over the person, object or mark that should disappear, then press Remove it. Works best on small and medium marks over even surroundings.")
+        val imgW = view.image?.width ?: 1000
+        panel.addView(sliderRow("Brush", 100, ((view.brushRadiusImg / imgW - 0.01f) / 0.11f * 100).toInt().coerceIn(0, 100),
+            onLive = { p -> view.brushRadiusImg = imgW * (0.01f + p / 100f * 0.11f); view.invalidate() }))
+        val apply = rowBtn("Remove it", true) { applyRemove() }
+        val clear = rowBtn("Clear paint", false) { view.clearMask() }
+        actionRow(clear, apply)
+        view.onStrokeEnd = { }
+    }
+
+    private fun applyRemove() {
+        if (!view.maskHasPaint()) { toast("Paint over something first"); return }
+        val maskBmp = Imaging.copy(view.ensureMask())
+        pushHistory()
+        runWork("Removing") {
+            val result = Imaging.inpaint(view.image!!, maskBmp)
+            runOnUiThread {
+                view.image = result; view.clearMask(); dirty = true; refreshHistoryButtons()
+            }
+        }
+    }
+
+    private fun showCutoutPanel() {
+        panelTitle("Cutout", "Auto cut finds the background from the edges. Then erase what is left, or restore what was taken, with the brush.")
+        panel.addView(sliderRow("Sensitivity", 60, cutTolerance, onLive = {}, onDone = { p ->
+            cutTolerance = p.coerceAtLeast(3); autoCut()
+        }))
+        val modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+        }
+        val eraseChip = TextView(this).apply {
+            text = "Erase brush"; layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
+            setOnClickListener { view.brushRestore = false; showCutoutPanel() }
+        }
+        val restoreChip = TextView(this).apply {
+            text = "Restore brush"; layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { view.brushRestore = true; showCutoutPanel() }
+        }
+        eraseChip.styleChip(!view.brushRestore); restoreChip.styleChip(view.brushRestore)
+        modeRow.addView(eraseChip); modeRow.addView(restoreChip)
+        panel.addView(modeRow)
+        val imgW = view.image?.width ?: 1000
+        panel.addView(sliderRow("Brush", 100, ((view.brushRadiusImg / imgW - 0.01f) / 0.11f * 100).toInt().coerceIn(0, 100),
+            onLive = { p -> view.brushRadiusImg = imgW * (0.01f + p / 100f * 0.11f); view.invalidate() }))
+        actionRow(
+            rowBtn("Auto cut", false) { autoCut() },
+            rowBtn("Reset", false) {
+                view.alphaMask = null; view.ensureAlphaMask(false); refreshCutPreview()
+            },
+            rowBtn("Apply cut", true) { applyCut() }
+        )
+        view.onStrokeEnd = { refreshCutPreview() }
+    }
+
+    private fun autoCut() {
+        val tol = cutTolerance
+        runWork("Finding the background") {
+            val m = Imaging.autoCutMask(view.image!!, tol)
+            runOnUiThread {
+                view.alphaMask = m; refreshCutPreview()
+            }
+        }
+    }
+
+    private fun refreshCutPreview() {
+        val img = view.image ?: return
+        val mask = view.alphaMask ?: return
+        executor.execute {
+            val small = Imaging.scaled(img, 900)
+            val sm = Bitmap.createScaledBitmap(mask, small.width, small.height, true)
+            val prev = Imaging.applyAlphaMask(small, sm)
+            runOnUiThread { if (tool == "cutout") { view.cutPreview = prev; view.invalidate() } }
+        }
+    }
+
+    private fun applyCut() {
+        val mask = view.alphaMask ?: return
+        pushHistory()
+        runWork("Cutting out") {
+            val result = Imaging.applyAlphaMask(view.image!!, Imaging.copy(mask))
+            runOnUiThread { view.image = result; dirty = true; refreshHistoryButtons(); refreshCutPreview() }
+        }
+    }
+
+    private fun updateAdjustPreview() {
+        view.previewMatrix = Imaging.adjustMatrix(adj[0], adj[1], adj[2], adj[3], adj[4])
+    }
+
+    private fun showAdjustPanel() {
+        panelTitle("Adjust", "Sharpness is applied when you press Apply.")
+        val names = listOf("Brightness", "Contrast", "Saturation", "Warmth", "Fade")
+        for (i in 0..4) {
+            panel.addView(sliderRow(names[i], 200, adj[i] + 100, onLive = { p -> adj[i] = p - 100; updateAdjustPreview() }))
+        }
+        panel.addView(sliderRow("Sharpness", 100, adj[5], onLive = { p -> adj[5] = p }))
+        actionRow(
+            rowBtn("Reset", false) {
+                for (i in adj.indices) adj[i] = 0; view.previewMatrix = null; showAdjustPanel()
+            },
+            rowBtn("Apply", true) { applyAdjust() }
+        )
+        updateAdjustPreview()
+    }
+
+    private fun applyAdjust() {
+        val m = Imaging.adjustMatrix(adj[0], adj[1], adj[2], adj[3], adj[4])
+        val sharp = adj[5]
+        pushHistory()
+        runWork("Adjusting") {
+            var result = Imaging.applyMatrix(view.image!!, m)
+            if (sharp > 0) result = Imaging.sharpen(result, sharp / 50f)
+            runOnUiThread {
+                view.image = result; view.previewMatrix = null
+                for (i in adj.indices) adj[i] = 0
+                dirty = true; refreshHistoryButtons(); showAdjustPanel()
+            }
+        }
+    }
+
+    private fun showFilterPanel() {
+        panelTitle("Filter")
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+        }
+        val scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val inner = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        Imaging.filters.forEachIndexed { idx, f ->
+            val chip = TextView(this).apply {
+                text = f.name
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }
+                styleChip(idx == filterIdx)
+                setOnClickListener {
+                    filterIdx = idx
+                    view.previewMatrix = if (idx == 0) null else f.matrix
+                    showFilterPanel()
+                }
+            }
+            inner.addView(chip)
+        }
+        scroll.addView(inner); row.addView(scroll); panel.addView(row)
+        if (filterIdx > 0) {
+            actionRow(rowBtn("Apply filter", true) { applyFilter() })
+        }
+    }
+
+    private fun applyFilter() {
+        val f = Imaging.filters[filterIdx]
+        pushHistory()
+        runWork("Applying filter") {
+            val result = Imaging.applyMatrix(view.image!!, f.matrix)
+            runOnUiThread {
+                view.image = result; view.previewMatrix = null; filterIdx = 0
+                dirty = true; refreshHistoryButtons(); showFilterPanel()
+            }
+        }
+    }
+
+    private fun showCropPanel() {
+        panelTitle("Crop", "Drag the frame to move it, drag the gold corner to size it.")
+        val ratios = listOf<Triple<String, Float?, Float?>>(
+            Triple("Free", null, null), Triple("1:1", 1f, 1f), Triple("4:5", 4f, 5f),
+            Triple("3:4", 3f, 4f), Triple("3:2", 3f, 2f), Triple("16:9", 16f, 9f), Triple("9:16", 9f, 16f)
+        )
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+        }
+        val scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val inner = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((label, rw, rh) in ratios) {
+            val ratio = if (rw != null && rh != null) rw / rh else null
+            val chip = TextView(this).apply {
+                text = label
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }
+                styleChip(view.cropRatio == ratio)
+                setOnClickListener { setCropRatio(ratio); showCropPanel() }
+            }
+            inner.addView(chip)
+        }
+        scroll.addView(inner); row.addView(scroll); panel.addView(row)
+        actionRow(
+            rowBtn("Rotate", false) { rotate90() },
+            rowBtn("Flip", false) { flipH() },
+            rowBtn("Apply crop", true) { applyCrop() }
+        )
+    }
+
+    private fun setCropRatio(ratio: Float?) {
+        val b = view.image!!; val r = view.cropRect ?: RectF(0f, 0f, b.width.toFloat(), b.height.toFloat())
+        view.cropRatio = ratio
+        if (ratio != null) {
+            var w = r.width(); var h = w / ratio
+            if (h > b.height) { h = b.height.toFloat(); w = h * ratio }
+            val cx = r.centerX(); val cy = r.centerY()
+            var l = (cx - w / 2).coerceIn(0f, b.width - w); var t = (cy - h / 2).coerceIn(0f, b.height - h)
+            r.set(l, t, l + w, t + h)
+        }
+        view.cropRect = r; view.invalidate()
+    }
+
+    private fun rotate90() {
+        pushHistory()
+        runWork("Rotating") {
+            val b = view.image!!
+            val m = Matrix().apply { postRotate(90f) }
+            val rotated = Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
+            runOnUiThread {
+                for (layer in view.layers) {
+                    val oldNx = layer.nx; val oldNy = layer.ny
+                    layer.nx = 1f - oldNy; layer.ny = oldNx
+                    layer.sizeFrac = layer.sizeFrac * b.height / b.width
+                }
+                original = original?.let {
+                    Bitmap.createBitmap(it, 0, 0, it.width, it.height, m, true)
+                }
+                view.original = original
+                view.image = rotated
+                view.cropRect = RectF(0f, 0f, rotated.width.toFloat(), rotated.height.toFloat())
+                dirty = true; refreshHistoryButtons()
+            }
+        }
+    }
+
+    private fun flipH() {
+        pushHistory()
+        runWork("Flipping") {
+            val b = view.image!!
+            val m = Matrix().apply { postScale(-1f, 1f, b.width / 2f, b.height / 2f) }
+            val flipped = Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
+            runOnUiThread {
+                for (layer in view.layers) layer.nx = 1f - layer.nx
+                view.image = flipped; dirty = true; refreshHistoryButtons()
+            }
+        }
+    }
+
+    private fun applyCrop() {
+        val r = view.cropRect ?: return
+        val b = view.image!!
+        val l = r.left.toInt().coerceIn(0, b.width - 1); val t = r.top.toInt().coerceIn(0, b.height - 1)
+        val w = r.width().toInt().coerceIn(1, b.width - l); val h = r.height().toInt().coerceIn(1, b.height - t)
+        pushHistory()
+        runWork("Cropping") {
+            val cropped = Bitmap.createBitmap(b, l, t, w, h)
+            runOnUiThread {
+                val kept = mutableListOf<TLayer>()
+                for (layer in view.layers) {
+                    val px = layer.nx * b.width; val py = layer.ny * b.height
+                    val nnx = (px - l) / w; val nny = (py - t) / h
+                    if (nnx in -0.1f..1.1f && nny in -0.1f..1.1f) {
+                        layer.nx = nnx.coerceIn(0f, 1f); layer.ny = nny.coerceIn(0f, 1f)
+                        layer.sizeFrac = layer.sizeFrac * b.height / h
+                        kept.add(layer)
+                    }
+                }
+                view.layers.clear(); view.layers.addAll(kept)
+                view.image = cropped
+                view.cropRect = RectF(0f, 0f, cropped.width.toFloat(), cropped.height.toFloat())
+                dirty = true; refreshHistoryButtons()
+            }
+        }
+    }
+
+    private fun showTextPanel() {
+        panelTitle("Text", "Add text, then drag it on the photo. Tap a text to select it.")
+        actionRow(rowBtn("Add text", true) { askText(null) })
+        val sel = view.selectedLayer
+        if (sel in view.layers.indices) {
+            val layer = view.layers[sel]
+            panel.addView(TextView(this).apply {
+                text = "Selected: ${layer.text}"; tBody()
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
+            })
+            panel.addView(sliderRow("Size", 100, ((layer.sizeFrac - 0.03f) / 0.22f * 100).toInt().coerceIn(0, 100),
+                onLive = { p -> layer.sizeFrac = 0.03f + p / 100f * 0.22f; view.invalidate() },
+                onDone = { dirty = true }))
+            val colors = listOf(Color.WHITE, Pal.accentBright, Color.parseColor("#111111"),
+                Color.parseColor("#9CC3E5"), Color.parseColor("#E5A0B4"), Pal.maskRed)
+            val crow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+            }
+            for (c in colors) {
+                val sw = View(this).apply {
+                    background = cardBg(c, if (layer.color == c) Pal.accent else Pal.borderQuiet, 10)
+                    layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { rightMargin = dp(8) }
+                    setOnClickListener { layer.color = c; dirty = true; view.invalidate(); showTextPanel() }
+                }
+                crow.addView(sw)
+            }
+            panel.addView(crow)
+            actionRow(
+                rowBtn("Edit text", false) { askText(sel) },
+                rowBtn("Delete text", false) {
+                    view.layers.removeAt(sel); view.selectedLayer = -1; dirty = true; view.invalidate(); showTextPanel()
+                }
+            )
+        }
+    }
+
+    private fun askText(editIdx: Int?) {
+        val input = EditText(this).apply {
+            hint = "Your text"
+            if (editIdx != null) setText(view.layers[editIdx].text)
+            setTextColor(Pal.text); setHintTextColor(Pal.textSecondary)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(if (editIdx == null) "Add text" else "Edit text")
+            .setView(input)
+            .setPositiveButton("OK") { _, _ ->
+                val t = input.text.toString().trim()
+                if (t.isEmpty()) return@setPositiveButton
+                if (editIdx != null) {
+                    view.layers[editIdx].text = t
+                } else {
+                    view.layers.add(TLayer(t, 0.5f, 0.5f, 0.07f, Color.WHITE))
+                    view.selectedLayer = view.layers.lastIndex
+                }
+                dirty = true; view.invalidate(); showTextPanel()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ---------- history ----------
+
+    private fun pushHistory() {
+        val snap = Imaging.copy(view.image!!)
+        executor.execute {
+            val f = File(histDir, "u${System.nanoTime()}.png")
+            FileOutputStream(f).use { snap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            synchronized(undoFiles) {
+                undoFiles.add(f)
+                while (undoFiles.size > 10) undoFiles.removeAt(0).delete()
+                redoFiles.forEach { it.delete() }; redoFiles.clear()
+            }
+            runOnUiThread { refreshHistoryButtons() }
+        }
+    }
+
+    private fun undo() {
+        val target: File?
+        synchronized(undoFiles) { target = if (undoFiles.isEmpty()) null else undoFiles.removeAt(undoFiles.lastIndex) }
+        if (target == null) return
+        val cur = Imaging.copy(view.image!!)
+        runWork("Undo") {
+            val f = File(histDir, "r${System.nanoTime()}.png")
+            FileOutputStream(f).use { cur.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            synchronized(redoFiles) { redoFiles.add(f) }
+            val bmp = BitmapFactory.decodeFile(target!!.absolutePath)
+            target!!.delete()
+            if (bmp != null) runOnUiThread {
+                view.image = bmp; dirty = true; refreshHistoryButtons()
+                if (tool == "cutout") { view.alphaMask = null; view.ensureAlphaMask(Imaging.hasTransparency(bmp)); refreshCutPreview() }
+            }
+        }
+    }
+
+    private fun redo() {
+        val target: File?
+        synchronized(redoFiles) { target = if (redoFiles.isEmpty()) null else redoFiles.removeAt(redoFiles.lastIndex) }
+        if (target == null) return
+        val cur = Imaging.copy(view.image!!)
+        runWork("Redo") {
+            val f = File(histDir, "u${System.nanoTime()}.png")
+            FileOutputStream(f).use { cur.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            synchronized(undoFiles) { undoFiles.add(f) }
+            val bmp = BitmapFactory.decodeFile(target!!.absolutePath)
+            target!!.delete()
+            if (bmp != null) runOnUiThread {
+                view.image = bmp; dirty = true; refreshHistoryButtons()
+                if (tool == "cutout") { view.alphaMask = null; view.ensureAlphaMask(Imaging.hasTransparency(bmp)); refreshCutPreview() }
+            }
+        }
+    }
+
+    private fun refreshHistoryButtons() {
+        val u: Boolean; val r: Boolean
+        synchronized(undoFiles) { u = undoFiles.isNotEmpty() }
+        synchronized(redoFiles) { r = redoFiles.isNotEmpty() }
+        undoBtn.alpha = if (u) 1f else 0.4f
+        redoBtn.alpha = if (r) 1f else 0.4f
+    }
+
+    // ---------- export / drafts / exit ----------
+
+    private fun export() {
+        if (Build.VERSION.SDK_INT < 29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 41)
+            toast("Allow storage once, then press Save again")
+            return
+        }
+        runWork("Saving your photo") {
+            val flat = view.flatten()
+            val png = Imaging.hasTransparency(flat)
+            val name = "Candor_${System.currentTimeMillis()}"
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, if (png) "$name.png" else "$name.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, if (png) "image/png" else "image/jpeg")
+                if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Candor")
+            }
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            var ok = false
+            if (uri != null) {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    flat.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, if (png) 100 else 95, out)
+                    ok = true
+                }
+            }
+            runOnUiThread {
+                if (ok) {
+                    toast("Saved to Pictures/Candor")
+                    AlertDialog.Builder(this)
+                        .setTitle("Photo saved")
+                        .setMessage("It is in your gallery, in the Candor folder, at full working resolution.")
+                        .setPositiveButton("Share") { _, _ ->
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = if (png) "image/png" else "image/jpeg"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            startActivity(Intent.createChooser(share, "Share photo"))
+                        }
+                        .setNegativeButton("Done", null)
+                        .show()
+                } else toast("Save failed")
+            }
+        }
+    }
+
+    private fun saveDraftNow() {
+        val img = view.image ?: return
+        val orig = original ?: return
+        val layersCopy = view.layers.map { it.copy() }
+        val id = draftId
+        executor.execute {
+            try {
+                draftId = Drafts.save(this@EditorActivity, id, img, orig, layersCopy)
+            } catch (e: Exception) { /* draft is best-effort */ }
+        }
+    }
+
+    private fun exitEditor() {
+        if (dirty || draftId == null) {
+            saveDraftNow()
+            toast("Draft saved")
+        }
+        finish()
+    }
+
+    override fun onBackPressed() { exitEditor() }
+
+    override fun onPause() {
+        super.onPause()
+        if (dirty) { saveDraftNow(); dirty = false }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        histDir.deleteRecursively()
+    }
+
+    // ---------- loading ----------
+
+    private fun decodeUri(uri: Uri): Bitmap? {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        var sample = 1
+        val maxDim = 4096
+        while (max(opts.outWidth, opts.outHeight) / sample > maxDim) sample *= 2
+        val o2 = BitmapFactory.Options().apply { inSampleSize = sample }
+        var bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o2) } ?: return null
+        try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                val exif = ExifInterface(input)
+                val rot = when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+                if (rot != 0f) {
+                    val m = Matrix().apply { postRotate(rot) }
+                    bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+                }
+            }
+        } catch (e: Exception) { /* orientation is best-effort */ }
+        return bmp
+    }
+
+    // ---------- helpers ----------
+
+    private fun runWork(label: String, block: () -> Unit) {
+        progressLabel.text = label
+        progressWrap.visibility = View.VISIBLE
+        executor.execute {
+            try { block() } catch (e: Exception) {
+                runOnUiThread { toast("Something failed: ${e.message ?: "unknown"}") }
+            }
+            runOnUiThread { progressWrap.visibility = View.GONE }
+        }
+    }
+
+    private fun toast(s: String) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show() }
+}

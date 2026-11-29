@@ -1,0 +1,345 @@
+package com.oscarvelz.candor
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.PointF
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.util.AttributeSet
+import android.view.MotionEvent
+import android.view.View
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+data class TLayer(
+    var text: String,
+    var nx: Float,          // centre, normalised to image width
+    var ny: Float,          // baseline, normalised to image height
+    var sizeFrac: Float,    // text size as a fraction of image height
+    var color: Int
+)
+
+enum class EditMode { VIEW, REMOVE, CUTOUT, CROP, TEXT }
+
+/**
+ * The one canvas of the editor. Draws the working bitmap fit-centre,
+ * plus the live overlay of the active tool: the red removal mask, the
+ * cutout preview over a checkerboard, the crop frame, the text layers.
+ * All touch work happens in image coordinates.
+ */
+class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null) : View(ctx, attrs) {
+
+    var image: Bitmap? = null
+        set(v) { field = v; mask = null; alphaMask = null; cutPreview = null; invalidate() }
+    var original: Bitmap? = null
+    var showOriginal: Boolean = false
+        set(v) { field = v; invalidate() }
+    var mode: EditMode = EditMode.VIEW
+        set(v) { field = v; invalidate() }
+
+    /** Live colour preview (Adjust / Filter) drawn over the working bitmap. */
+    var previewMatrix: ColorMatrix? = null
+        set(v) { field = v; invalidate() }
+
+    var brushRadiusImg: Float = 60f           // in image pixels
+    var brushRestore: Boolean = false         // CUTOUT: false = erase, true = restore
+    var mask: Bitmap? = null                  // REMOVE strokes: white on transparent
+    var alphaMask: Bitmap? = null             // CUTOUT mask: white keep, black cut
+    var cutPreview: Bitmap? = null            // CUTOUT live preview (small)
+    var onStrokeEnd: (() -> Unit)? = null
+    var onCropChanged: (() -> Unit)? = null
+
+    var cropRect: RectF? = null               // image coordinates
+    var cropRatio: Float? = null              // width / height, null = free
+
+    val layers = mutableListOf<TLayer>()
+    var selectedLayer: Int = -1
+    var onLayerSelected: ((Int) -> Unit)? = null
+
+    private val imgPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val strokePaint = Paint().apply {
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+        isAntiAlias = true
+    }
+    private var lastImgPt: PointF? = null
+    private var dragLayer = -1
+    private var dragOff = PointF()
+    private var cropDrag: Int = 0             // 1 = move, 2 = resize corner
+    private var cropLast = PointF()
+
+    // --- geometry ---
+    private fun fit(): RectF {
+        val b = image ?: return RectF()
+        if (width == 0 || height == 0) return RectF()
+        val s = min(width.toFloat() / b.width, height.toFloat() / b.height)
+        val w = b.width * s; val h = b.height * s
+        return RectF((width - w) / 2, (height - h) / 2, (width + w) / 2, (height + h) / 2)
+    }
+    fun scaleNow(): Float {
+        val b = image ?: return 1f
+        val f = fit(); return if (b.width == 0) 1f else f.width() / b.width
+    }
+    fun toImage(x: Float, y: Float): PointF {
+        val f = fit(); val s = scaleNow()
+        return PointF((x - f.left) / s, (y - f.top) / s)
+    }
+    private fun toViewX(ix: Float): Float = fit().left + ix * scaleNow()
+    private fun toViewY(iy: Float): Float = fit().top + iy * scaleNow()
+
+    fun ensureMask(): Bitmap {
+        val b = image!!
+        if (mask == null || mask!!.width != b.width || mask!!.height != b.height) {
+            mask = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888)
+        }
+        return mask!!
+    }
+    fun ensureAlphaMask(fromCurrent: Boolean): Bitmap {
+        val b = image!!
+        if (alphaMask == null || alphaMask!!.width != b.width || alphaMask!!.height != b.height) {
+            alphaMask = if (fromCurrent) Imaging.alphaFromBitmap(b)
+            else Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        }
+        return alphaMask!!
+    }
+    fun clearMask() { mask?.eraseColor(Color.TRANSPARENT); invalidate() }
+    fun maskHasPaint(): Boolean {
+        val m = mask ?: return false
+        val s = Imaging.scaled(m, 96)
+        val px = IntArray(s.width * s.height); s.getPixels(px, 0, s.width, 0, 0, s.width, s.height)
+        return px.any { Color.alpha(it) > 40 }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        canvas.drawColor(Pal.bgDeep)
+        val b = image ?: return
+        val f = fit()
+        val src = if (showOriginal && original != null) original!! else b
+
+        if (mode == EditMode.CUTOUT && cutPreview != null && !showOriginal) {
+            drawChecker(canvas, f)
+            canvas.drawBitmap(cutPreview!!, null, f, imgPaint)
+        } else {
+            if (mode == EditMode.CUTOUT) drawChecker(canvas, f)
+            val p = Paint(Paint.FILTER_BITMAP_FLAG)
+            previewMatrix?.let { p.colorFilter = ColorMatrixColorFilter(it) }
+            canvas.drawBitmap(src, null, f, p)
+        }
+
+        if (mode == EditMode.REMOVE && mask != null && !showOriginal) {
+            val p = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                alpha = 120
+                colorFilter = PorterDuffColorFilter(Pal.maskRed, PorterDuff.Mode.SRC_IN)
+            }
+            canvas.drawBitmap(mask!!, null, f, p)
+            lastImgPt?.let { drawBrushRing(canvas, it) }
+        }
+        if (mode == EditMode.CUTOUT) lastImgPt?.let { if (cutPreview != null) drawBrushRing(canvas, it) }
+
+        drawLayers(canvas)
+
+        if (mode == EditMode.CROP) drawCrop(canvas)
+    }
+
+    private fun drawBrushRing(canvas: Canvas, imgPt: PointF) {
+        val r = brushRadiusImg * scaleNow()
+        val p = Paint().apply {
+            style = Paint.Style.STROKE; strokeWidth = context.dpf(1.5f).toFloat()
+            color = Pal.accentBright; isAntiAlias = true
+        }
+        canvas.drawCircle(toViewX(imgPt.x), toViewY(imgPt.y), r, p)
+    }
+
+    private val checkerPaint: Paint by lazy {
+        val sz = 24
+        val cb = Bitmap.createBitmap(sz * 2, sz * 2, Bitmap.Config.ARGB_8888)
+        val cc = Canvas(cb)
+        val p1 = Paint().apply { color = Color.parseColor("#2A2A30") }
+        val p2 = Paint().apply { color = Color.parseColor("#1C1C21") }
+        cc.drawRect(0f, 0f, sz.toFloat(), sz.toFloat(), p1)
+        cc.drawRect(sz.toFloat(), sz.toFloat(), sz * 2f, sz * 2f, p1)
+        cc.drawRect(sz.toFloat(), 0f, sz * 2f, sz.toFloat(), p2)
+        cc.drawRect(0f, sz.toFloat(), sz.toFloat(), sz * 2f, p2)
+        Paint().apply {
+            shader = android.graphics.BitmapShader(cb, android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT)
+        }
+    }
+
+    private fun drawChecker(canvas: Canvas, f: RectF) {
+        canvas.save(); canvas.clipRect(f); canvas.drawRect(f, checkerPaint); canvas.restore()
+    }
+
+    private fun layerPaint(layer: TLayer, forExport: Boolean, imgH: Int): Paint = Paint().apply {
+        color = layer.color
+        textSize = layer.sizeFrac * imgH
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        isAntiAlias = true
+        textAlign = Paint.Align.CENTER
+        setShadowLayer(layer.sizeFrac * imgH * 0.04f, 0f, layer.sizeFrac * imgH * 0.02f, 0x99000000.toInt())
+    }
+
+    private fun drawLayers(canvas: Canvas) {
+        val b = image ?: return
+        val s = scaleNow()
+        layers.forEachIndexed { i, layer ->
+            val p = layerPaint(layer, false, b.height)
+            p.textSize = layer.sizeFrac * b.height * s
+            p.setShadowLayer(2f, 0f, 1f, 0x99000000.toInt())
+            val x = toViewX(layer.nx * b.width)
+            val y = toViewY(layer.ny * b.height)
+            canvas.drawText(layer.text, x, y, p)
+            if (mode == EditMode.TEXT && i == selectedLayer) {
+                val w = p.measureText(layer.text) / 2 + context.dpf(8)
+                val box = Paint().apply {
+                    style = Paint.Style.STROKE; strokeWidth = context.dpf(1).toFloat()
+                    color = Pal.accent; isAntiAlias = true
+                    pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f, 8f), 0f)
+                }
+                canvas.drawRect(x - w, y - p.textSize * 1.05f, x + w, y + p.textSize * 0.3f, box)
+            }
+        }
+    }
+
+    private fun drawCrop(canvas: Canvas) {
+        val r = cropRect ?: return
+        val f = fit()
+        val vx = toViewX(r.left); val vy = toViewY(r.top); val vx2 = toViewX(r.right); val vy2 = toViewY(r.bottom)
+        val dim = Paint().apply { color = 0xB3000000.toInt() }
+        canvas.drawRect(f.left, f.top, f.right, vy, dim)
+        canvas.drawRect(f.left, vy2, f.right, f.bottom, dim)
+        canvas.drawRect(f.left, vy, vx, vy2, dim)
+        canvas.drawRect(vx2, vy, f.right, vy2, dim)
+        val border = Paint().apply {
+            style = Paint.Style.STROKE; strokeWidth = context.dpf(1.5f).toFloat(); color = Pal.accentBright; isAntiAlias = true
+        }
+        canvas.drawRect(vx, vy, vx2, vy2, border)
+        val handle = Paint().apply { color = Pal.accent; isAntiAlias = true }
+        canvas.drawCircle(vx2, vy2, context.dpf(11).toFloat(), handle)
+        val inner = Paint().apply { color = Pal.bgDeep; isAntiAlias = true }
+        canvas.drawCircle(vx2, vy2, context.dpf(4.5f).toFloat(), inner)
+    }
+
+    /** Flatten working bitmap + text layers into one export bitmap. */
+    fun flatten(): Bitmap {
+        val b = image!!
+        val out = Imaging.copy(b)
+        val c = Canvas(out)
+        for (layer in layers) {
+            val p = layerPaint(layer, true, b.height)
+            c.drawText(layer.text, layer.nx * b.width, layer.ny * b.height, p)
+        }
+        return out
+    }
+
+    // --- touch ---
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        val b = image ?: return super.onTouchEvent(e)
+        when (mode) {
+            EditMode.REMOVE, EditMode.CUTOUT -> {
+                val pt = toImage(e.x, e.y)
+                val target = if (mode == EditMode.REMOVE) ensureMask() else ensureAlphaMask(false)
+                val c = Canvas(target)
+                strokePaint.strokeWidth = brushRadiusImg * 2
+                strokePaint.color = when {
+                    mode == EditMode.REMOVE -> Color.WHITE
+                    brushRestore -> Color.WHITE
+                    else -> Color.BLACK
+                }
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        c.drawCircle(pt.x, pt.y, brushRadiusImg, Paint().apply { color = strokePaint.color; isAntiAlias = true })
+                        lastImgPt = pt; invalidate(); return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val lp = lastImgPt
+                        if (lp != null) c.drawLine(lp.x, lp.y, pt.x, pt.y, strokePaint)
+                        else c.drawCircle(pt.x, pt.y, brushRadiusImg, Paint().apply { color = strokePaint.color })
+                        lastImgPt = pt; invalidate(); return true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        lastImgPt = null; invalidate(); onStrokeEnd?.invoke(); return true
+                    }
+                }
+            }
+            EditMode.CROP -> {
+                val r = cropRect ?: return super.onTouchEvent(e)
+                val pt = toImage(e.x, e.y)
+                val cornerDist = abs(pt.x - r.right) + abs(pt.y - r.bottom)
+                val cornerThresh = 90f / scaleNow()
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        cropDrag = if (cornerDist < cornerThresh * 2) 2 else if (r.contains(pt.x, pt.y)) 1 else 0
+                        cropLast = pt; return cropDrag != 0
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = pt.x - cropLast.x; val dy = pt.y - cropLast.y
+                        if (cropDrag == 1) {
+                            val w = r.width(); val h = r.height()
+                            var nx = r.left + dx; var ny = r.top + dy
+                            nx = nx.coerceIn(0f, b.width - w); ny = ny.coerceIn(0f, b.height - h)
+                            r.set(nx, ny, nx + w, ny + h)
+                        } else if (cropDrag == 2) {
+                            var nr = (pt.x).coerceIn(r.left + 40f, b.width.toFloat())
+                            var nb = if (cropRatio != null) r.top + (nr - r.left) / cropRatio!!
+                            else pt.y.coerceIn(r.top + 40f, b.height.toFloat())
+                            if (nb > b.height) { nb = b.height.toFloat(); if (cropRatio != null) nr = r.left + (nb - r.top) * cropRatio!! }
+                            r.right = nr; r.bottom = nb
+                        }
+                        cropLast = pt; invalidate(); return cropDrag != 0
+                    }
+                    MotionEvent.ACTION_UP -> { if (cropDrag != 0) onCropChanged?.invoke(); cropDrag = 0; return true }
+                }
+            }
+            EditMode.TEXT -> {
+                val pt = toImage(e.x, e.y)
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        dragLayer = hitLayer(pt)
+                        if (dragLayer >= 0) {
+                            val layer = layers[dragLayer]
+                            dragOff = PointF(layer.nx * b.width - pt.x, layer.ny * b.height - pt.y)
+                            selectedLayer = dragLayer
+                            onLayerSelected?.invoke(dragLayer)
+                            invalidate()
+                        }
+                        return dragLayer >= 0
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (dragLayer >= 0) {
+                            val layer = layers[dragLayer]
+                            layer.nx = ((pt.x + dragOff.x) / b.width).coerceIn(0f, 1f)
+                            layer.ny = ((pt.y + dragOff.y) / b.height).coerceIn(0f, 1f)
+                            invalidate(); return true
+                        }
+                    }
+                    MotionEvent.ACTION_UP -> { dragLayer = -1; return true }
+                }
+            }
+            else -> return super.onTouchEvent(e)
+        }
+        return super.onTouchEvent(e)
+    }
+
+    private fun hitLayer(pt: PointF): Int {
+        val b = image ?: return -1
+        val p = Paint()
+        for (i in layers.indices.reversed()) {
+            val layer = layers[i]
+            p.textSize = layer.sizeFrac * b.height
+            val w = p.measureText(layer.text) / 2 + 30f
+            val cx = layer.nx * b.width; val by = layer.ny * b.height
+            if (abs(pt.x - cx) <= w && pt.y >= by - layer.sizeFrac * b.height * 1.2f && pt.y <= by + layer.sizeFrac * b.height * 0.4f) return i
+        }
+        return -1
+    }
+}
