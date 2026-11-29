@@ -8,8 +8,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.RectF
 import android.media.ExifInterface
 import android.net.Uri
@@ -190,7 +192,7 @@ class EditorActivity : Activity() {
     private fun buildRail() {
         rail.removeAllViews()
         listOf("view" to "Tools", "remove" to "Remove", "cutout" to "Cutout", "tap" to "Tap select",
-            "blur" to "Blur", "adjust" to "Adjust",
+            "blur" to "Blur", "move" to "Move", "adjust" to "Adjust",
             "filter" to "Filter", "crop" to "Crop", "text" to "Text").forEach { (id, label) -> railChip(id, label) }
         for (i in 0 until rail.childCount) {
             val chip = rail.getChildAt(i) as TextView
@@ -214,6 +216,11 @@ class EditorActivity : Activity() {
             }
             "tap" -> { view.mode = EditMode.TAP; showTapPanel() }
             "blur" -> { view.mode = EditMode.VIEW; showBlurPanel() }
+            "move" -> {
+                view.mode = EditMode.MOVE
+                view.moveScale = 1f; view.moveDx = 0f; view.moveDy = 0f; moveBg = null
+                view.invalidate(); showMovePanel()
+            }
             "adjust" -> { view.mode = EditMode.VIEW; showAdjustPanel() }
             "filter" -> { view.mode = EditMode.VIEW; showFilterPanel() }
             "crop" -> {
@@ -516,6 +523,68 @@ class EditorActivity : Activity() {
                     view.selectMask = null; view.tapMarker = null
                     view.image = result; dirty = true; refreshHistoryButtons(); showTapPanel()
                 }
+            }
+        }
+    }
+
+    // ---------- move ----------
+
+    private var moveBg: Int? = null
+
+    private fun showMovePanel() {
+        val hasAlpha = view.image?.let { Imaging.hasTransparency(it) } ?: false
+        panelTitle("Move",
+            if (hasAlpha) "Drag the subject to place it where you want inside its frame, size it with the slider, and choose what goes behind it."
+            else "Drag the photo to reposition it inside its frame, and size it with the slider. Space left empty becomes transparent.")
+        panel.addView(sliderRow("Size", 280, ((view.moveScale - 0.2f) / 2.8f * 280).toInt().coerceIn(0, 280),
+            onLive = { p -> view.moveScale = 0.2f + p / 280f * 2.8f; view.invalidate() }))
+        if (hasAlpha) {
+            val bgRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+            }
+            val options = listOf<Triple<String, Int?, Int>>(
+                Triple("None", null, Pal.sunken),
+                Triple("White", Color.WHITE, Color.WHITE),
+                Triple("Black", Color.BLACK, Color.parseColor("#111111"))
+            )
+            for ((label, value, swatch) in options) {
+                val chip = TextView(this).apply {
+                    text = label
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
+                    styleChip(moveBg == value)
+                    setOnClickListener { moveBg = value; showMovePanel() }
+                }
+                bgRow.addView(chip)
+            }
+            panel.addView(bgRow)
+        }
+        actionRow(
+            rowBtn("Reset", false) {
+                view.moveScale = 1f; view.moveDx = 0f; view.moveDy = 0f; moveBg = null
+                view.invalidate(); showMovePanel()
+            },
+            rowBtn("Apply move", true) { applyMove() }
+        )
+    }
+
+    private fun applyMove() {
+        val src = view.image!!
+        val s = view.moveScale; val dx = view.moveDx; val dy = view.moveDy; val bg = moveBg
+        pushHistory()
+        runWork("Moving") {
+            val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+            val c = Canvas(out)
+            if (bg != null) c.drawColor(bg)
+            val m = Matrix().apply {
+                setScale(s, s, src.width / 2f, src.height / 2f)
+                postTranslate(dx, dy)
+            }
+            c.drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
+            runOnUiThread {
+                view.image = out
+                view.moveScale = 1f; view.moveDx = 0f; view.moveDy = 0f; moveBg = null
+                dirty = true; refreshHistoryButtons(); showMovePanel()
             }
         }
     }
@@ -934,7 +1003,15 @@ class EditorActivity : Activity() {
         progressWrap.visibility = View.VISIBLE
         executor.execute {
             try { block() } catch (e: Exception) {
-                runOnUiThread { toast("Something failed: ${e.message ?: "unknown"}") }
+                // The full text, in a dialog: a toast cuts the message off
+                // exactly where it starts to be useful.
+                runOnUiThread {
+                    AlertDialog.Builder(this@EditorActivity)
+                        .setTitle("$label failed")
+                        .setMessage(e.message ?: e.toString())
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
             }
             runOnUiThread { progressWrap.visibility = View.GONE }
         }

@@ -13,8 +13,6 @@ import android.graphics.Rect
 import android.graphics.RectF
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.FloatBuffer
-import java.nio.LongBuffer
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -62,8 +60,20 @@ object Ai {
         }
     }
 
-    private fun fTensor(data: FloatArray, shape: LongArray): OnnxTensor =
-        OnnxTensor.createTensor(ort(), FloatBuffer.wrap(data), shape)
+    // ONNX Runtime's Java bindings only accept DIRECT NIO buffers; a heap
+    // buffer (FloatBuffer.wrap) fails every run with ORT_INVALID_ARGUMENT.
+    // Every tensor in this file is therefore built on allocateDirect.
+    private fun fTensor(data: FloatArray, shape: LongArray): OnnxTensor {
+        val buf = ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        buf.put(data); buf.rewind()
+        return OnnxTensor.createTensor(ort(), buf, shape)
+    }
+
+    private fun lTensor(data: LongArray, shape: LongArray): OnnxTensor {
+        val buf = ByteBuffer.allocateDirect(data.size * 8).order(ByteOrder.nativeOrder()).asLongBuffer()
+        buf.put(data); buf.rewind()
+        return OnnxTensor.createTensor(ort(), buf, shape)
+    }
 
     private fun pixels(b: Bitmap): IntArray {
         val px = IntArray(b.width * b.height)
@@ -255,7 +265,7 @@ object Ai {
         val embT = fTensor(samEmb!!, embShape)
         val posT = fTensor(samPos!!, embShape)
         val ptsT = fTensor(floatArrayOf(pt.x * samScale, pt.y * samScale), longArrayOf(1, 1, 1, 2))
-        val labT = OnnxTensor.createTensor(ort(), LongBuffer.wrap(longArrayOf(1)), longArrayOf(1, 1, 1))
+        val labT = lTensor(longArrayOf(1), longArrayOf(1, 1, 1))
         val sess = session(ctx, Pack.SAM_DEC)
         val (mask256, mw, mh) = embT.use { posT.use { ptsT.use { labT.use {
             sess.run(mapOf(

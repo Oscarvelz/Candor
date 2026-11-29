@@ -27,7 +27,7 @@ data class TLayer(
     var color: Int
 )
 
-enum class EditMode { VIEW, REMOVE, CUTOUT, CROP, TEXT, TAP }
+enum class EditMode { VIEW, REMOVE, CUTOUT, CROP, TEXT, TAP, MOVE }
 
 /**
  * The one canvas of the editor. Draws the working bitmap fit-centre,
@@ -57,6 +57,12 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     var selectMask: Bitmap? = null            // TAP selection: white = selected
     var tapMarker: PointF? = null             // TAP last touch, image coordinates
     var onTapPoint: ((PointF) -> Unit)? = null
+
+    // MOVE: the photo floats inside its own frame (image pixels + factor).
+    var moveScale: Float = 1f
+    var moveDx: Float = 0f
+    var moveDy: Float = 0f
+    private var moveLast: PointF? = null
     var onStrokeEnd: (() -> Unit)? = null
     var onCropChanged: (() -> Unit)? = null
 
@@ -127,7 +133,16 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
         val f = fit()
         val src = if (showOriginal && original != null) original!! else b
 
-        if (mode == EditMode.CUTOUT && cutPreview != null && !showOriginal) {
+        if (mode == EditMode.MOVE && !showOriginal) {
+            drawChecker(canvas, f)
+            val s = scaleNow()
+            val w = f.width() * moveScale; val h = f.height() * moveScale
+            val cx = f.centerX() + moveDx * s; val cy = f.centerY() + moveDy * s
+            val dst = RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+            canvas.save(); canvas.clipRect(f)
+            canvas.drawBitmap(src, null, dst, imgPaint)
+            canvas.restore()
+        } else if (mode == EditMode.CUTOUT && cutPreview != null && !showOriginal) {
             drawChecker(canvas, f)
             canvas.drawBitmap(cutPreview!!, null, f, imgPaint)
         } else {
@@ -321,6 +336,27 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
                     }
                     MotionEvent.ACTION_UP -> { if (cropDrag != 0) onCropChanged?.invoke(); cropDrag = 0; return true }
                 }
+            }
+            EditMode.MOVE -> {
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        moveLast = PointF(e.x, e.y); return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val lp = moveLast
+                        if (lp != null) {
+                            val s = scaleNow()
+                            moveDx += (e.x - lp.x) / s
+                            moveDy += (e.y - lp.y) / s
+                            moveLast = PointF(e.x, e.y)
+                            invalidate()
+                        }
+                        return true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { moveLast = null; return true }
+                }
+                return true
             }
             EditMode.TAP -> {
                 if (e.actionMasked == MotionEvent.ACTION_UP) {
