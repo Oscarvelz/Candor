@@ -1,0 +1,47 @@
+name: Models
+
+on:
+  push:
+    branches: [main]
+    paths: ["models-manifest.txt", ".github/workflows/models.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download models from their pinned sources
+        run: |
+          set -e
+          mkdir -p pack
+          cd pack
+          curl -sL -o isnet.onnx           "https://huggingface.co/xrds/isnet-general-onnx-int8/resolve/main/onnx/model_quantized.onnx"
+          curl -sL -o modnet.onnx          "https://huggingface.co/Xenova/modnet/resolve/main/onnx/model_fp16.onnx"
+          curl -sL -o migan.onnx           "https://huggingface.co/andraniksargsyan/migan/resolve/main/migan_pipeline_v2.onnx"
+          curl -sL -o slimsam_encoder.onnx "https://huggingface.co/Xenova/slimsam-77-uniform/resolve/main/onnx/vision_encoder_quantized.onnx"
+          curl -sL -o slimsam_decoder.onnx "https://huggingface.co/Xenova/slimsam-77-uniform/resolve/main/onnx/prompt_encoder_mask_decoder_quantized.onnx"
+          curl -sL -o realesr.onnx         "https://huggingface.co/skillsafe-ai/realesr-general-x4v3/resolve/main/model_fp16.onnx"
+          curl -sL -o yunet.onnx           "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx"
+          curl -sL -o depth.onnx           "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx"
+          cat > SHA256SUMS <<'EOF'
+          3b21a6706dc8d6e4ba9f5b31ebc6940f6c785b58862e27bb25daa9dd4424b87f  isnet.onnx
+          25f165da9bfd30830a575f1f0490f1acd995975cb349bc02f3d79332e1fe5cf6  modnet.onnx
+          6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b  migan.onnx
+          cce23c7b2e5d4f330932738fb67ba518e04b0d99ccdd1cccd22a7da4e01f2971  slimsam_encoder.onnx
+          cb90b279f549d2cab7fd6e20c38522438c65d84bdcca3d2a764cff7d857fdce2  slimsam_decoder.onnx
+          8dedfc4b8916f2426111561351bbd3c35d674214a3f5bc28190084cd15133a67  realesr.onnx
+          8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4  yunet.onnx
+          fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d  depth.onnx
+          EOF
+          sha256sum -c SHA256SUMS
+          ls -la
+      - name: Publish models-v1 release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view models-v1 >/dev/null 2>&1 || gh release create models-v1 --title "Candor AI model pack v1" --notes "On-device models for Candor 1.1+. Every file is verified by SHA-256 in the app before use. Sources and licenses are listed in models-manifest.txt in this repo."
+          gh release upload models-v1 pack/*.onnx pack/SHA256SUMS --clobber

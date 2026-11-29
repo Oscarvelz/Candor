@@ -1,0 +1,16 @@
+Candor AI model pack v1 (release tag: models-v1)
+The app downloads these files from this repo's models-v1 release and verifies
+each file's SHA-256 before use. Photos never leave the phone; only models come in.
+
+file                bytes      sha256 (first 16)   model                                   license        source
+isnet.onnx          44229662   3b21a6706dc8d6e4    IS-Net general background removal       MIT / Apache-2.0  huggingface.co/xrds/isnet-general-onnx-int8 (onnx/model_quantized.onnx)
+modnet.onnx         12984781   25f165da9bfd3083    MODNet portrait matting (people)        Apache-2.0     huggingface.co/Xenova/modnet (onnx/model_fp16.onnx)
+migan.onnx          28079181   6f1f3530a1a2324b    MI-GAN inpainting pipeline v2 (author)  MIT            huggingface.co/andraniksargsyan/migan (migan_pipeline_v2.onnx)
+slimsam_encoder.onnx 8882165   cce23c7b2e5d4f330    SlimSAM-77 uniform int8 encoder         Apache-2.0     huggingface.co/Xenova/slimsam-77-uniform
+slimsam_decoder.onnx 4903810   cb90b279f549d2cab    SlimSAM-77 uniform int8 decoder         Apache-2.0     huggingface.co/Xenova/slimsam-77-uniform
+realesr.onnx        2445496    8dedfc4b8916f242    Real-ESRGAN realesr-general-x4v3 fp16   BSD-3-Clause   huggingface.co/skillsafe-ai/realesr-general-x4v3 (model_fp16.onnx)
+yunet.onnx          232589     8f2383e4dd3cfbb45    YuNet face detection 2023mar            MIT            huggingface.co/opencv/face_detection_yunet
+depth.onnx          27258801   fcf51f1b230362b2    Depth Anything V2 Small int8            Apache-2.0 (Small)  huggingface.co/onnx-community/depth-anything-v2-small (onnx/model_quantized.onnx)
+
+Total: 129,016,485 bytes.
+Trigger file: editing this file on main re-runs the Models workflow.
