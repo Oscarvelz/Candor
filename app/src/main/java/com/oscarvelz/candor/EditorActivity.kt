@@ -72,6 +72,7 @@ class EditorActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        dressWindow()
         histDir = File(cacheDir, "hist-${System.currentTimeMillis()}").apply { mkdirs() }
         buildUi()
         val draftIdExtra = intent.getStringExtra(EXTRA_DRAFT)
@@ -123,20 +124,17 @@ class EditorActivity : Activity() {
 
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            padAll(12, 10, 12, 10)
-            background = cardBg(Pal.card, Pal.borderQuiet, 16)
+            padAll(6, 6, 6, 6)
+            background = cardBg(Pal.card, Pal.borderQuiet, 18)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 setMargins(dp(10), dp(10), dp(10), dp(2))
             }
         }
-        val back = TextView(this).apply {
-            text = "‹"; textSize = 34f; setTextColor(Pal.text); gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
-            setOnClickListener { exitEditor() }
-        }
+        val back = familyIcon(R.drawable.ic_back) { exitEditor() }
+        back.layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { rightMargin = dp(4) }
         top.addView(back)
         top.addView(TextView(this).apply {
-            text = "CANDOR"; tSection(); textSize = 13f
+            text = "Candor"; tPanelTitle(); textSize = 19f
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         // Button families, not a stretched row: History is one card holding
@@ -164,7 +162,8 @@ class EditorActivity : Activity() {
         top.addView(compare)
         val save = TextView(this).apply {
             text = "Save"; styleGoldButton(); textSize = 15f
-            padAll(20, 14, 20, 14)
+            padAll(22, 12, 22, 12)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))
         }
         save.setOnClickListener { export() }
         top.addView(save)
@@ -175,6 +174,8 @@ class EditorActivity : Activity() {
         view.onPLayerSelected = { runOnUiThread { if (tool == "layers") showLayersPanel() } }
         view.onPLayerChanged = { dirty = true }
         view.onPLayerDragStart = { pushHistory() }
+        view.onTextDragStart = { pushHistory() }
+        view.onTextChanged = { dirty = true }
         view.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
             setMargins(dp(6), dp(6), dp(6), dp(6))
         }
@@ -228,14 +229,21 @@ class EditorActivity : Activity() {
         if (wide) root.addView(panelScroll) else left.addView(panelScroll)
 
         progressWrap = FrameLayout(this).apply {
-            setBackgroundColor(0xB3000000.toInt()); visibility = View.GONE
+            setBackgroundColor(Pal.scrim); visibility = View.GONE
+            isClickable = true   // the scrim swallows taps while work runs
             val inner = LinearLayout(this@EditorActivity).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+                background = cardBg(Pal.card, Pal.border, 20)
+                padAll(28, 22, 28, 20)
+                minimumWidth = dp(200)
             }
             inner.addView(ProgressBar(this@EditorActivity).apply {
                 indeterminateTintList = android.content.res.ColorStateList.valueOf(Pal.accent)
             })
-            progressLabel = TextView(this@EditorActivity).apply { tBody(); gravity = Gravity.CENTER; text = "Working" }
+            progressLabel = TextView(this@EditorActivity).apply {
+                tBody(); gravity = Gravity.CENTER; text = "Working"; setTextColor(Pal.accentBright)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) }
+            }
             inner.addView(progressLabel)
             addView(inner, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         }
@@ -252,7 +260,7 @@ class EditorActivity : Activity() {
         ImageView(this).apply {
             setImageDrawable(resources.getDrawable(icon, theme))
             setColorFilter(Pal.text)
-            if (carded) background = cardBg(Pal.sunken, Pal.borderQuiet, 14)
+            background = if (carded) pressBg(Pal.sunken, Pal.borderQuiet, 14) else pressBare(12)
             layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
             padAll(12, 12, 12, 12)
             setOnClickListener { onClick() }
@@ -270,10 +278,10 @@ class EditorActivity : Activity() {
     private fun railChip(id: String, label: String) {
         val chip = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = dp(8)
+            layoutParams = LinearLayout.LayoutParams(dp(62), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = dp(6)
             }
-            padAll(6, 8, 6, 7)
+            padAll(6, 9, 6, 8)
             tag = id
             setOnClickListener { selectTool(id) }
         }
@@ -282,7 +290,7 @@ class EditorActivity : Activity() {
             setImageDrawable(resources.getDrawable(toolIcons[id] ?: R.drawable.ic_tool_view, theme))
         })
         chip.addView(TextView(this).apply {
-            text = label; textSize = 10.5f; gravity = Gravity.CENTER
+            text = label; textSize = 10.5f; gravity = Gravity.CENTER; typeface = Type.uiMedium; maxLines = 1
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) }
         })
         rail.addView(chip)
@@ -296,7 +304,7 @@ class EditorActivity : Activity() {
         for (i in 0 until rail.childCount) {
             val chip = rail.getChildAt(i) as LinearLayout
             val sel = chip.tag == tool
-            chip.background = cardBg(if (sel) Pal.accentSoft else Pal.sunken, if (sel) Pal.accent else Pal.borderQuiet, 14)
+            chip.background = pressBg(if (sel) Pal.accentSoft else Pal.bg, if (sel) Pal.accent else Pal.bg, 14)
             (chip.getChildAt(0) as ImageView).setColorFilter(if (sel) Pal.accentBright else Pal.textSecondary)
             (chip.getChildAt(1) as TextView).setTextColor(if (sel) Pal.accentBright else Pal.textSecondary)
         }
@@ -345,10 +353,10 @@ class EditorActivity : Activity() {
     private fun panelTitle(t: String, sub: String? = null) {
         panel.removeAllViews()
         panelTarget = null; inSection = false
-        panel.addView(TextView(this).apply { text = t; tCardTitle() })
+        panel.addView(TextView(this).apply { text = t; tPanelTitle() })
         if (sub != null) panel.addView(TextView(this).apply {
             text = sub; tSecondary()
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) }
         })
     }
 
@@ -373,6 +381,7 @@ class EditorActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
         }
         views.forEach { row.addView(it) }
+        flushRow(row)
         (panelTarget ?: panel).addView(row)
     }
 
@@ -400,7 +409,8 @@ class EditorActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         val valTv = TextView(this).apply {
-            text = fmt(value); setTextColor(Pal.accentBright); textSize = 13f
+            text = fmt(value); setTextColor(Pal.accentBright); textSize = 13f; typeface = Type.uiMedium
+            fontFeatureSettings = "tnum"
         }
         head.addView(valTv)
         card.addView(head)
@@ -499,6 +509,7 @@ class EditorActivity : Activity() {
         }
         eraseChip.styleChip(!view.brushRestore); restoreChip.styleChip(view.brushRestore)
         modeRow.addView(eraseChip); modeRow.addView(restoreChip)
+        flushRow(modeRow)
         panel.addView(modeRow)
         val imgW = view.image?.width ?: 1000
         panel.addView(sliderRow("Brush", 100, ((view.brushRadiusImg / imgW - 0.01f) / 0.11f * 100).toInt().coerceIn(0, 100),
@@ -693,6 +704,7 @@ class EditorActivity : Activity() {
                 }
                 bgRow.addView(chip)
             }
+            flushRow(bgRow)
             panel.addView(bgRow)
         }
         actionRow(
@@ -1014,6 +1026,7 @@ class EditorActivity : Activity() {
             }
             modeRow.addView(chip)
         }
+        flushRow(modeRow)
         brushSec.addView(modeRow)
         if (view.layerBrush != 0) {
             val imgW = view.image?.width ?: 1000
@@ -1139,7 +1152,7 @@ class EditorActivity : Activity() {
             })
             panel.addView(sliderRow("Size", 100, ((layer.sizeFrac - 0.03f) / 0.22f * 100).toInt().coerceIn(0, 100),
                 onLive = { p -> layer.sizeFrac = 0.03f + p / 100f * 0.22f; view.invalidate() },
-                onDone = { dirty = true }))
+                onDone = { dirty = true }, onStart = { pushHistory() }))
             val colors = listOf(Color.WHITE, Pal.accentBright, Color.parseColor("#111111"),
                 Color.parseColor("#9CC3E5"), Color.parseColor("#E5A0B4"), Pal.maskRed)
             val crow = LinearLayout(this).apply {
@@ -1150,7 +1163,10 @@ class EditorActivity : Activity() {
                 val sw = View(this).apply {
                     background = cardBg(c, if (layer.color == c) Pal.accent else Pal.borderQuiet, 10)
                     layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { rightMargin = dp(8) }
-                    setOnClickListener { layer.color = c; dirty = true; view.invalidate(); showTextPanel() }
+                    setOnClickListener {
+                        if (layer.color != c) { pushHistory(); layer.color = c; dirty = true; view.invalidate() }
+                        showTextPanel()
+                    }
                 }
                 crow.addView(sw)
             }
@@ -1158,6 +1174,7 @@ class EditorActivity : Activity() {
             actionRow(
                 rowBtn("Edit text", false) { askText(sel) },
                 rowBtn("Delete text", false) {
+                    pushHistory()
                     view.layers.removeAt(sel); view.selectedLayer = -1; dirty = true; view.invalidate(); showTextPanel()
                 }
             )
@@ -1176,6 +1193,8 @@ class EditorActivity : Activity() {
             .setPositiveButton("OK") { _, _ ->
                 val t = input.text.toString().trim()
                 if (t.isEmpty()) return@setPositiveButton
+                if (editIdx != null && view.layers[editIdx].text == t) return@setPositiveButton
+                pushHistory()
                 if (editIdx != null) {
                     view.layers[editIdx].text = t
                 } else {
@@ -1298,7 +1317,7 @@ class EditorActivity : Activity() {
         if (!show) return
         strip.addView(TextView(this).apply {
             text = "+"; textSize = 20f; setTextColor(Pal.accentBright); gravity = Gravity.CENTER
-            background = cardBg(Pal.sunken, Pal.borderQuiet, 10)
+            background = pressBg(Pal.sunken, Pal.border, 10)
             layoutParams = LinearLayout.LayoutParams(dp(46), dp(40)).apply { bottomMargin = dp(6) }
             setOnClickListener { if (tool != "layers") selectTool("layers"); pickLayerPhoto() }
         })
@@ -1322,7 +1341,7 @@ class EditorActivity : Activity() {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(dp(52), ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
             padAll(3, 4, 3, 3)
-            background = cardBg(if (selected) Pal.accentSoft else Pal.sunken, if (selected) Pal.accent else Pal.borderQuiet, 10)
+            background = pressBg(if (selected) Pal.accentSoft else Pal.sunken, if (selected) Pal.accent else Pal.borderQuiet, 10)
             setOnClickListener { onClick() }
         }
         item.addView(ImageView(this).apply {
@@ -1359,14 +1378,16 @@ class EditorActivity : Activity() {
             val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
             var ok = false
             if (uri != null) {
-                contentResolver.openOutputStream(uri)?.use { out ->
-                    flat.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, if (png) 100 else 95, out)
-                    ok = true
-                }
+                ok = try {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        flat.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, if (png) 100 else 95, out)
+                    } ?: false
+                } catch (e: Exception) { false }
+                // A failed write leaves an empty gallery entry behind: take it back.
+                if (!ok) try { contentResolver.delete(uri, null, null) } catch (e: Exception) { }
             }
             runOnUiThread {
                 if (ok) {
-                    toast("Saved to Pictures/Candor")
                     AlertDialog.Builder(this)
                         .setTitle("Photo saved")
                         .setMessage("It is in your gallery, in the Candor folder, at full working resolution.")
@@ -1390,17 +1411,21 @@ class EditorActivity : Activity() {
         val orig = original ?: return
         val layersCopy = view.layers.map { it.copy() }
         val playersCopy = view.pLayers.toList()
-        val id = draftId
+        // The id is fixed here, on the UI thread, before the write is queued:
+        // when it was assigned only after the write, leaving the editor
+        // (exit + onPause) queued two saves with no id and made two drafts.
+        val id = draftId ?: System.currentTimeMillis().toString().also { draftId = it }
         executor.execute {
             try {
-                draftId = Drafts.save(this@EditorActivity, id, img, orig, layersCopy, playersCopy)
-            } catch (e: Exception) { /* draft is best-effort */ }
+                Drafts.save(this@EditorActivity, id, img, orig, layersCopy, playersCopy)
+            } catch (e: Throwable) { /* draft is best-effort */ }
         }
     }
 
     private fun exitEditor() {
         if (dirty || draftId == null) {
             saveDraftNow()
+            dirty = false
             toast("Draft saved")
         }
         finish()
@@ -1415,7 +1440,11 @@ class EditorActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        histDir.deleteRecursively()
+        // Let queued draft writes finish on their own thread; the history
+        // folder is scratch and goes once the queue has drained.
+        val dir = histDir
+        executor.execute { dir.deleteRecursively() }
+        executor.shutdown()
     }
 
     // ---------- loading ----------
@@ -1452,13 +1481,16 @@ class EditorActivity : Activity() {
         progressLabel.text = label
         progressWrap.visibility = View.VISIBLE
         executor.execute {
-            try { block() } catch (e: Exception) {
+            try { block() } catch (e: Throwable) {
+                // OutOfMemoryError is an Error, not an Exception: a 4096 px
+                // photo through a model can hit it, and uncaught it killed
+                // the app and left the overlay up.
                 // The full text, in a dialog: a toast cuts the message off
                 // exactly where it starts to be useful.
                 runOnUiThread {
                     AlertDialog.Builder(this@EditorActivity)
                         .setTitle("$label failed")
-                        .setMessage(e.message ?: e.toString())
+                        .setMessage(if (e is OutOfMemoryError) "The phone ran out of memory for this photo. Try a smaller crop, or close other apps." else (e.message ?: e.toString()))
                         .setPositiveButton("OK", null)
                         .show()
                 }

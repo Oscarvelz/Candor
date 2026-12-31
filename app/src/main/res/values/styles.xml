@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- One app theme: the system's own widgets (dialogs, text fields,
+         progress, the edge glow) take the Candor gold instead of the
+         platform default accent, and the bars take the app's ground. -->
+    <style name="Theme.Candor" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#D6B25E</item>
+        <item name="android:colorPrimary">#0E0D11</item>
+        <item name="android:colorPrimaryDark">#0E0D11</item>
+        <item name="android:colorControlActivated">#D6B25E</item>
+        <item name="android:colorControlHighlight">#33EBD39A</item>
+        <item name="android:colorEdgeEffect">#D6B25E</item>
+        <item name="android:textColorHighlight">#66D6B25E</item>
+        <item name="android:statusBarColor">#0E0D11</item>
+        <item name="android:navigationBarColor">#0E0D11</item>
+        <item name="android:windowBackground">@color/candor_bg</item>
+        <item name="android:alertDialogTheme">@style/Theme.Candor.Dialog</item>
+    </style>
+
+    <style name="Theme.Candor.Dialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#D6B25E</item>
+        <item name="android:colorControlActivated">#D6B25E</item>
+        <item name="android:windowBackground">@drawable/dialog_ground</item>
+        <item name="android:textColorPrimary">#F4EFE4</item>
+        <item name="android:textColorSecondary">#A39B8A</item>
+    </style>
+</resources>

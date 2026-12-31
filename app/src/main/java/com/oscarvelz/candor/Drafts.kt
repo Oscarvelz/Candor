@@ -59,6 +59,15 @@ object Drafts {
             pl.alphaMask?.let { write("pl-${pl.id}-mask.png", it) }
         }
         File(dir, "players.json").writeText(playersToJson(players))
+        // A layer deleted since the last save left its PNGs behind and the
+        // draft folder only grew. Files of layers no longer present go.
+        val keep = players.map { it.id.toString() }.toSet()
+        dir.listFiles()?.forEach { f ->
+            val m = Regex("^pl-(-?\\d+)(-src|-mask)?\\.png$").find(f.name) ?: return@forEach
+            if (m.groupValues[1] !in keep) f.delete()
+        }
+        // A layer whose mask was cleared must not reload the old mask.
+        for (pl in players) if (pl.alphaMask == null) File(dir, "pl-${pl.id}-mask.png").delete()
     }
 
     /** A full editor state (base + text layers + photo layers) in one

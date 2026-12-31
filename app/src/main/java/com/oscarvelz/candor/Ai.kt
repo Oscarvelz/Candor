@@ -215,7 +215,14 @@ object Ai {
         } }
         val out = Imaging.copy(src)
         val scaledBack = Bitmap.createScaledBitmap(resultBmp, sideI, sideI, true)
-        Canvas(out).drawBitmap(scaledBack, x0.toFloat(), y0.toFloat(), Paint(Paint.FILTER_BITMAP_FLAG))
+        // The model returns an opaque square. On a cutout (transparent
+        // ground) pasting it whole filled the see-through area around the
+        // fill; the square now keeps the photo's own alpha, pixel by pixel.
+        val n = sideI * sideI
+        val rp = IntArray(n); scaledBack.getPixels(rp, 0, sideI, 0, 0, sideI, sideI)
+        val op = IntArray(n); out.getPixels(op, 0, sideI, x0, y0, sideI, sideI)
+        for (i in 0 until n) rp[i] = (op[i] and 0xFF000000.toInt()) or (rp[i] and 0x00FFFFFF)
+        out.setPixels(rp, 0, sideI, x0, y0, sideI, sideI)
         return out
     }
 
@@ -347,6 +354,17 @@ object Ai {
             }
             if (y0 + thOf(h, y0, tile) >= h) break
             y0 += step
+        }
+        // Real-ESRGAN works on RGB only. A cutout's transparency used to
+        // come back fully opaque (the cut-away ground turned solid); the
+        // alpha channel is now carried over, enlarged with filtering.
+        if (Imaging.hasTransparency(work)) {
+            // DST_IN keeps the upscaled colour and takes its alpha from the
+            // source, drawn filtered at 4x: no second full-size bitmap.
+            canvas.drawBitmap(work, null, Rect(0, 0, out.width, out.height),
+                Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                    xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+                })
         }
         return out
     }

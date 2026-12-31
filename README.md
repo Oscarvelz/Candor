@@ -9,4 +9,6 @@ account, no subscription, and no photo ever leaves the phone.
 - Adjust, filters, crop, text layers, collage
 - Drafts that survive, before/after compare, full-resolution export
 
-Everything runs on the device. The app declares no INTERNET permission.
+Everything runs on the device. The app declares INTERNET for one job only:
+downloading the optional AI model pack from this repo's own release when the
+user taps Download, each file checked by its SHA-256. Photos never leave.

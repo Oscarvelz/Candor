@@ -38,7 +38,17 @@ enum class EditMode { VIEW, REMOVE, CUTOUT, CROP, TEXT, TAP, MOVE, LAYERS }
 class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null) : View(ctx, attrs) {
 
     var image: Bitmap? = null
-        set(v) { field = v; mask = null; alphaMask = null; cutPreview = null; selectMask = null; tapMarker = null; invalidate() }
+        set(v) {
+            val old = field
+            field = v; mask = null; alphaMask = null; cutPreview = null; selectMask = null; tapMarker = null
+            // A crop frame belongs to one picture size. After an upscale or
+            // an undo across a crop, the old frame pointed at the wrong
+            // pixels; it now resets to the whole new picture.
+            if (v != null && cropRect != null && (old == null || old.width != v.width || old.height != v.height)) {
+                cropRect = RectF(0f, 0f, v.width.toFloat(), v.height.toFloat())
+            }
+            invalidate()
+        }
     var original: Bitmap? = null
     var showOriginal: Boolean = false
         set(v) { field = v; invalidate() }
@@ -72,6 +82,9 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     val layers = mutableListOf<TLayer>()
     var selectedLayer: Int = -1
     var onLayerSelected: ((Int) -> Unit)? = null
+    var onTextDragStart: (() -> Unit)? = null      // before the first real move: history step
+    var onTextChanged: (() -> Unit)? = null        // after a drag that moved: draft is dirty
+    private var textMoved = false
 
     // Photo layers (PhotoLayers architecture): drawn above the base
     // photo, below the text layers, in list order (first = bottom).
@@ -100,6 +113,12 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     // --- geometry ---
     private fun fit(): RectF {
         val b = image ?: return RectF()
+        if (width == 0 || height == 0) return RectF()
+        val s = min(width.toFloat() / b.width, height.toFloat() / b.height)
+        val w = b.width * s; val h = b.height * s
+        return RectF((width - w) / 2, (height - h) / 2, (width + w) / 2, (height + h) / 2)
+    }
+    private fun fitOf(b: Bitmap): RectF {
         if (width == 0 || height == 0) return RectF()
         val s = min(width.toFloat() / b.width, height.toFloat() / b.height)
         val w = b.width * s; val h = b.height * s
@@ -145,6 +164,10 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
         val b = image ?: return
         val f = fit()
         val src = if (showOriginal && original != null) original!! else b
+        // The original keeps its own shape: after a crop or an upscale it
+        // no longer matches the working picture, and drawing it into the
+        // working frame stretched it.
+        val of = if (src === b) f else fitOf(src)
 
         if (mode == EditMode.MOVE && !showOriginal) {
             drawChecker(canvas, f)
@@ -161,8 +184,8 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
         } else {
             if (mode == EditMode.CUTOUT) drawChecker(canvas, f)
             val p = Paint(Paint.FILTER_BITMAP_FLAG)
-            previewMatrix?.let { p.colorFilter = ColorMatrixColorFilter(it) }
-            canvas.drawBitmap(src, null, f, p)
+            if (!showOriginal) previewMatrix?.let { p.colorFilter = ColorMatrixColorFilter(it) }
+            canvas.drawBitmap(src, null, of, p)
         }
 
         if (!showOriginal && pLayers.isNotEmpty()) {
@@ -223,9 +246,10 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
             }
         }
 
-        drawLayers(canvas)
+        // "Before" means before: text is an edit too, so it hides with the photo layers.
+        if (!showOriginal) drawLayers(canvas)
 
-        if (mode == EditMode.CROP) drawCrop(canvas)
+        if (mode == EditMode.CROP && !showOriginal) drawCrop(canvas)
     }
 
     private fun drawBrushRing(canvas: Canvas, imgPt: PointF) {
@@ -508,6 +532,8 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
             EditMode.TAP -> {
                 if (e.actionMasked == MotionEvent.ACTION_UP) {
                     val pt = toImage(e.x, e.y)
+                    // A tap on the empty band around the photo selects nothing.
+                    if (pt.x < 0f || pt.y < 0f || pt.x >= b.width || pt.y >= b.height) return true
                     tapMarker = pt
                     invalidate()
                     onTapPoint?.invoke(pt)
@@ -520,6 +546,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         dragLayer = hitLayer(pt)
+                        textMoved = false
                         if (dragLayer >= 0) {
                             val layer = layers[dragLayer]
                             dragOff = PointF(layer.nx * b.width - pt.x, layer.ny * b.height - pt.y)
@@ -532,12 +559,16 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
                     MotionEvent.ACTION_MOVE -> {
                         if (dragLayer >= 0) {
                             val layer = layers[dragLayer]
+                            if (!textMoved) { textMoved = true; onTextDragStart?.invoke() }
                             layer.nx = ((pt.x + dragOff.x) / b.width).coerceIn(0f, 1f)
                             layer.ny = ((pt.y + dragOff.y) / b.height).coerceIn(0f, 1f)
                             invalidate(); return true
                         }
                     }
-                    MotionEvent.ACTION_UP -> { dragLayer = -1; return true }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (dragLayer >= 0 && textMoved) onTextChanged?.invoke()
+                        dragLayer = -1; textMoved = false; return true
+                    }
                 }
             }
             else -> return super.onTouchEvent(e)
