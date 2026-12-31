@@ -247,7 +247,10 @@ class DeviceTest {
 
     // ---------- the app itself, by touch ----------
 
-    private fun <T : Activity> open(c: Class<T>, f: Intent.() -> Unit): T { @Suppress("UNCHECKED_CAST") return ins.startActivitySync(Intent(app, c).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).apply(f)) as T }
+    private fun <T : Activity> open(c: Class<T>, f: Intent.() -> Unit): T { @Suppress("UNCHECKED_CAST") return ins.startActivitySync(Intent(app, c).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).apply(f)).also { a ->
+        // Something of the emulator's own on top would swallow every touch: say so at once instead of failing later for no clear reason.
+        val end = SystemClock.elapsedRealtime() + 15_000; while (!a.hasWindowFocus() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(100)
+        if (!a.hasWindowFocus()) { shot("covered"); fail("another window covers the app") } } as T }
     private fun until(what: String, ms: Long = 60_000, f: () -> Boolean) { val end = SystemClock.elapsedRealtime() + ms; while (SystemClock.elapsedRealtime() < end) { var ok = false; ui { ok = f() }; if (ok) return; SystemClock.sleep(60) }; shot("stuck"); fail("waited too long for $what") }
     private fun find(v: View, text: String): View? { if (v.visibility != View.VISIBLE) return null
         if ((v is TextView && v.text.toString() == text) || v.contentDescription?.toString() == text) return v
