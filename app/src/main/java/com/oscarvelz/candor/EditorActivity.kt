@@ -516,7 +516,7 @@ class EditorActivity : Desk() {
     }
 
     private fun tabs(l: PLayer) = when (l.kind) {
-        Kind.PHOTO -> listOf("blend" to "Blend", "mask" to "Mask", "style" to "Style", "place" to "Place")
+        Kind.PHOTO -> listOf("blend" to "Blend", "mask" to "Erase", "style" to "Style", "place" to "Place")
         Kind.FILL -> listOf("color" to "Color", "blend" to "Blend", "mask" to "Mask", "place" to "Order")
         Kind.ADJUST -> listOf("blend" to "Blend", "mask" to "Mask", "place" to "Order")
     }

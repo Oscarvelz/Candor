@@ -209,6 +209,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
         ui.removeCallbacks(settle)
         if (live) ui.postDelayed(settle, 130)
         if (busy) { again = true; againLive = live; return }
+        if (painter.isShutdown) return
         val s = scene() ?: return
         val q = if (live && fullMs > 28) (if (fullMs > 110) 0.36f else 0.55f) else 1f
         val w = max(1, (width * q).toInt()); val h = max(1, (height * q).toInt())

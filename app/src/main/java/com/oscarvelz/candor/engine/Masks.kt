@@ -3,7 +3,6 @@ package com.oscarvelz.candor.engine
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
-import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -66,7 +65,15 @@ class Guide(val w: Int, val h: Int, val l: FloatArray, val a: FloatArray, val b:
             Par.rows(h) { y0, y1 -> val o = FloatArray(3)
                 for (i in y0 * w until y1 * w) { lab(((p[i] ushr 16) and 255) / 255f, ((p[i] ushr 8) and 255) / 255f, (p[i] and 255) / 255f, o); g.l[i] = o[0]; g.a[i] = o[1]; g.b[i] = o[2] } }
             return g }
-        fun lab(r: Float, g: Float, b: Float, o: FloatArray) { o[0] = Col.toLin(r); o[1] = Col.toLin(g); o[2] = Col.toLin(b); Col.linToLab(o) }
+        fun lab(r: Float, g: Float, b: Float, o: FloatArray) { val x = lin(r); val y = lin(g); val z = lin(b)
+            val l = root(0.4122214708f * x + 0.5363325363f * y + 0.0514459929f * z); val m = root(0.2119034982f * x + 0.6806995451f * y + 0.1073969566f * z); val s = root(0.0883024619f * x + 0.2817188376f * y + 0.6299787005f * z)
+            o[0] = 0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s; o[1] = 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s; o[2] = 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s }
+        // The exact curves are slow over millions of pixels; these tables are right to a thousandth.
+        private val LIN = FloatArray(4098) { Col.toLin(it / 4096f) }
+        private val ROOT = FloatArray(4098) { val v = it / 4096f; kotlin.math.cbrt(v * v) }
+        private fun lin(v: Float): Float { val f = v.coerceIn(0f, 1f) * 4096f; val i = f.toInt(); return LIN[i] + (LIN[i + 1] - LIN[i]) * (f - i) }
+        /** Cube root, looked up by square root so that shadows get as many steps as highlights. */
+        private fun root(v: Float): Float { val f = sqrt(v.coerceIn(0f, 1f)) * 4096f; val i = f.toInt(); return ROOT[i] + (ROOT[i + 1] - ROOT[i]) * (f - i) }
         fun far(l: Float, a: Float, b: Float) = sqrt(0.45f * l * l + 5f * (a * a + b * b))
     }
 }
@@ -97,7 +104,7 @@ class Stroker(from: Plate, private val hard: Float, private val erase: Boolean, 
             for (py in max(y0, ty shl Plate.S)..min(y1, (ty shl Plate.S) + Plate.M)) for (px in max(x0, tx shl Plate.S)..min(x1, (tx shl Plate.S) + Plate.M)) {
                 val ex = px + 0.5f - q[0]; val ey = py + 0.5f - q[1]
                 val k = if (d2 < 1e-6f) 1f else ((ex * dx + ey * dy) / d2).coerceIn(0f, 1f)
-                val rr = q[2] + (p[2] - q[2]) * k; val dd = hypot(ex - dx * k, ey - dy * k)
+                val rr = q[2] + (p[2] - q[2]) * k; val gx = ex - dx * k; val gy = ey - dy * k; val dd = sqrt(gx * gx + gy * gy)
                 if (dd >= rr + 0.7f) continue
                 // A soft fall from the hard core to the rim, and never harder than one pixel.
                 val core = min(rr * hard, rr - 0.7f); var v = if (dd <= core) 1f else { val s = 1f - (dd - core) / max(1.4f, rr + 0.7f - core); if (s <= 0f) 0f else s * s * (3 - 2 * s) }
@@ -189,7 +196,8 @@ class MaskSet(val parts: List<Part>, val invert: Boolean = false) {
                     row[x] = 1f - smooth((u * dx + v * dy) / d2) } }
             By.RADIAL -> { val c = cos(p[4]); val s = sin(p[4]); val rx = max(1e-4f, p[2]); val ry = max(1e-4f, p[3]); val core = 1f - p[5].coerceIn(0.005f, 1f)
                 for (x in 0 until w) { val cx = x + 0.5f; val u = (m[0] * cx + m[1] * cy + m[2]) / side - p[0]; val v = (m[3] * cx + m[4] * cy + m[5]) / side - p[1]
-                    row[x] = 1f - smooth((hypot((u * c + v * s) / rx, (v * c - u * s) / ry) - core) / (1f - core)) } }
+                    val i = (u * c + v * s) / rx; val j = (v * c - u * s) / ry; val d = i * i + j * j
+                    row[x] = if (d >= 1f) 0f else if (d <= core * core) 1f else 1f - smooth((sqrt(d) - core) / (1f - core)) } }
             By.COLOR -> { if (photo == null || p.size < 4) { java.util.Arrays.fill(row, 0f); return }
                 val t = p[0]; val i0 = y * photo.w
                 for (x in 0 until w) { val i = i0 + x; Guide.lab(photo.r[i], photo.g[i], photo.b[i], lab); var d = 9f; var k = 1

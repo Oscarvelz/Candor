@@ -338,7 +338,7 @@ class DeviceTest {
         t("select, first tap") { keep(Imaging.applyAlphaMask(china, Ai.selectTaps(app, china, listOf(PointF(200f, 170f) to true))), "ai-select-1") }
         t("find the sky") { val m = Ai.sky(app, china); keep(Imaging.applyAlphaMask(china, m), "ai-sky-china"); val k = m.width / 640f; fun v(x: Int, y: Int) = m.getPixel((x * k).toInt(), (y * k).toInt()) and 255
             say("   sky at the top corners ${v(20, 20)} and ${v(620, 20)}, on the roof ${v(200, 170)}, on the bush ${v(560, 400)}"); assertTrue(v(20, 20) > 230 && v(620, 20) > 230 && v(200, 170) < 20 && v(560, 400) < 20) }
-        t("no sky indoors") { val m = Ai.sky(app, cat); var on = 0; for (x in 0 until m.width step 3) for (y in 0 until m.height step 3) if (m.getPixel(x, y) and 255 > 127) on++; say("   sky found in the cat photo: $on points"); assertTrue(on < m.width * m.height / 9 / 20) }
+        t("no sky behind a flower") { val m = Ai.sky(app, flower); var on = 0; for (x in 0 until m.width step 3) for (y in 0 until m.height step 3) if (m.getPixel(x, y) and 255 > 127) on++; say("   sky found in the flower photo: $on points"); assertTrue(on < m.width * m.height / 9 / 20) }
         t("select, second tap takes a part away") { keep(Imaging.applyAlphaMask(china, Ai.selectTaps(app, china, listOf(PointF(200f, 170f) to true, PointF(230f, 380f) to false))), "ai-select-2") }
         t("depth and lens blur") { val d = Ai.depth(app, flower); keep(Ai.lensBlur(flower, d, d.autoFocus, 0.7f, 0.6f), "ai-blur-flower")
             say("   focus found at ${"%.2f".format(d.autoFocus)}, faces ${d.faces.size}, flower ${"%.2f".format(d.at(310f, 240f))}, leaves behind ${"%.2f".format(d.at(560f, 60f))}"); assertEquals("faces on a flower", 0, d.faces.size)
@@ -427,7 +427,7 @@ class DeviceTest {
         var c = floatArrayOf(0f, 0f); ui { c = floatArrayOf(p[0] + v.toViewX(v.pLayers[0].cx), p[1] + v.toViewY(v.pLayers[0].cy)) }
         drag(c[0], c[1], c[0] + v.width * 0.16f, c[1] + v.height * 0.05f); settle(a); ui { assertTrue("the layer did not move", v.pLayers[0].cx > x0 + 20) }
         press(a, "Multiply"); settle(a); shot("22-multiply"); ui { assertEquals(Mode.MULTIPLY, v.pLayers[0].mode) }; press(a, "Normal"); settle(a)
-        press(a, "Mask"); press(a, "Hide"); ui { v.brushRadiusImg = 45f; c = floatArrayOf(p[0] + v.toViewX(v.pLayers[0].cx), p[1] + v.toViewY(v.pLayers[0].cy)) }
+        press(a, "Erase"); press(a, "Hide"); ui { v.brushRadiusImg = 45f; c = floatArrayOf(p[0] + v.toViewX(v.pLayers[0].cx), p[1] + v.toViewY(v.pLayers[0].cy)) }
         drag(c[0] - 150, c[1] - 30, c[0] + 60, c[1] - 30, steps = 24); settle(a); shot("23-mask-brush")
         ui { val m = v.pLayers[0].alphaMask!!; assertTrue("nothing was hidden", px(m).any { it and 255 < 30 }) }
         press(a, "Style"); slide(a, "Shadow", 0.2f); slide(a, "Outline", 0.12f); settle(a); shot("24-style"); ui { assertTrue(v.pLayers[0].shadow > 20 && v.pLayers[0].outline > 10) }
@@ -445,7 +445,7 @@ class DeviceTest {
         ui { v.brushRadiusImg = 20f }; var q = FloatArray(4); ui { q = floatArrayOf(p[0] + v.toViewX(405f), p[1] + v.toViewY(243f), p[0] + v.toViewX(500f), p[1] + v.toViewY(243f)) }
         drag(q[0], q[1], q[2], q[3]); shot("30-remove-paint"); val was = v.image; press(a, if (ai) "Remove it (AI)" else "Remove it"); until("the fill") { v.image !== was }; settle(a); shot("31-removed")
         if (ai) { ui { a.selectTool("mask") }; settle(a); press(a, "Object"); settle(a); ui { q = floatArrayOf(p[0] + v.toViewX(200f), p[1] + v.toViewY(170f)) }
-            fun plate(): Plate? { var m: Plate? = null; ui { m = v.pLayers.lastOrNull()?.mask?.parts?.get(0)?.plate }; return m }
+            fun plate(): Plate? = v.pLayers.lastOrNull()?.mask?.parts?.get(0)?.plate
             fun part(): Double { val m = plate()!!; var n = 0; for (y in 0 until m.h) for (x in 0 until m.w) if (m.at(x, y) > 127) n++; return n * 100.0 / (m.w * m.h) }
             drag(q[0], q[1], q[0], q[1], steps = 1); until("the selection") { plate() != null }; SystemClock.sleep(600); shot("32-select")
             val sizes = listOf("Small part", "Larger part", "Whole thing").map { b -> val old = plate(); press(a, b); until(b) { plate() !== old }; SystemClock.sleep(400); part() }

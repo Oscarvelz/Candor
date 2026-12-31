@@ -388,4 +388,8 @@ class EngineTest {
         // Specks go, the thing stays.
         val m = FloatArray(200 * 100); for (y in 20 until 80) for (x in 30 until 120) m[y * 200 + x] = 1f; m[5 * 200 + 190] = 1f; m[50 * 200 + 60] = 0f; Matte.tidy(m, 200, 100); assertEquals(60 * 90f, m.sum(), 0f)
     }
+
+    @Test fun quickLabIsTrue() { val r = java.util.Random(1); val a = FloatArray(3); val b = FloatArray(3); var w = 0f
+        repeat(200000) { val x = r.nextFloat(); val y = r.nextFloat(); val z = r.nextFloat() * (if (it % 3 == 0) .05f else 1f); Guide.lab(x, y, z, a); b[0] = Col.toLin(x); b[1] = Col.toLin(y); b[2] = Col.toLin(z); Col.linToLab(b); for (k in 0..2) w = max(w, abs(a[k] - b[k])) }
+        println("quick color reading, worst error ${"%.5f".format(w)}"); assertTrue(w < 0.002f) }
 }
