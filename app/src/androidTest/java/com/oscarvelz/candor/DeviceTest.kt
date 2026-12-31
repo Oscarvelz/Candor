@@ -351,7 +351,9 @@ class DeviceTest {
         val ph = listOf(b[0], b[3], b[1], b[2], b[0], b[3], b[1]); val best = Mosaic.best(ph.map { it.width / it.height.toFloat() }, 1f)
         val looks = listOf(null, "harbor", null, "goldenhour", "silver", null, "tealgold")
         val s = CollageState(best.first, best.second.map { val f = CollageArt.interest(ph[it]); Spot(it, 1f, f.x, f.y, look = looks[it]) }, gap = 20, margin = 34, round = 16, shadow = 40, blurGround = true)
-        val two = Bitmap.createBitmap(2020, 1000, Bitmap.Config.ARGB_8888); Canvas(two).apply { drawColor(Color.rgb(40, 40, 44)); drawBitmap(Old140.collage(b, 1000, 16, Color.WHITE), 0f, 0f, null); drawBitmap(CollageArt.render(s, ph, 1000, null), 1020f, 0f, null) }
+        // As the collage screen does it: each photo is developed with its own look before the page is drawn.
+        val shown = ph.toMutableList(); for (sp in s.spots) sp.look?.let { shown[sp.photo] = Develops.whole(ph[sp.photo], Looks.byId(it)!!.grade) }
+        val two = Bitmap.createBitmap(2020, 1000, Bitmap.Config.ARGB_8888); Canvas(two).apply { drawColor(Color.rgb(40, 40, 44)); drawBitmap(Old140.collage(b, 1000, 16, Color.WHITE), 0f, 0f, null); drawBitmap(CollageArt.render(s, shown, 1000, CollageArt.backdrop(b[1])), 1020f, 0f, null) }
         keep(two, "collage-old-new")
     }
 
