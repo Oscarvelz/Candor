@@ -102,6 +102,8 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     var selectMask: Bitmap? = null            // TAP selection: white = selected
     val taps = mutableListOf<Pair<PointF, Boolean>>()
     var onTapPoint: ((PointF) -> Unit)? = null
+    /** The next tap picks a color, whatever tool is open. */
+    var pickOnce: ((PointF) -> Unit)? = null
 
     /** Brushes stay on the side of an edge they were started on. */
     var brushEdges = false
@@ -768,6 +770,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
             return
         }
         val tap = !dragging && e.eventTime - downT < 350
+        if (tap && pickOnce != null) { if (p.x >= 0f && p.y >= 0f && p.x < b.width && p.y < b.height) { val f = pickOnce!!; pickOnce = null; finish(true); f(p) }; return }
         if (mode == EditMode.MASK && started) { finish(true); onPieceChanged?.invoke(); refresh(); return }
         if (tap && (mode == EditMode.TAP || (mode == EditMode.MASK && (maskHand == 3 || piece?.by == By.COLOR || piece?.by == By.LIGHT)))) {
             // A tap on the empty band around the photo selects nothing.

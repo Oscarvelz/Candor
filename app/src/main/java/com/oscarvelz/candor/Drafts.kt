@@ -292,7 +292,7 @@ object Drafts {
             fill = o.optJSONObject("fill")?.let { Paintwork(it.getInt("a"), it.getInt("b"), it.optInt("style"), it.optInt("angle", 90)) },
             shadowBlur = o.optInt("shBlur", 30), shadowDist = o.optInt("shDist", 20),
             outline = o.optInt("line", 0), outlineColor = o.optInt("lineC", Color.WHITE),
-            lw = o.optInt("lw", bmp.width), lh = o.optInt("lh", bmp.height), group = o.optLong("group", 0L)
+            lw = o.optInt("lw", bmp.width), lh = o.optInt("lh", bmp.height), group = o.optLong("group", 0L), full = o.optInt("full", 255)
         )
     }
 
@@ -314,7 +314,7 @@ object Drafts {
                 pl.lookId?.let { put("look", it) }
                 pl.fill?.let { f -> put("fill", JSONObject().apply { put("a", f.a); put("b", f.b); put("style", f.style); put("angle", f.angle) }) }
                 put("shBlur", pl.shadowBlur); put("shDist", pl.shadowDist); put("line", pl.outline); put("lineC", pl.outlineColor)
-                put("lw", pl.lw); if (pl.group != 0L) put("group", pl.group); put("lh", pl.lh)
+                put("lw", pl.lw); if (pl.group != 0L) put("group", pl.group); if (pl.full != 255) put("full", pl.full); put("lh", pl.lh)
             })
         }
         return arr.toString()

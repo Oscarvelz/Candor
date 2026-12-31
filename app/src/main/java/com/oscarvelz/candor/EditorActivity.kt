@@ -35,11 +35,17 @@ import com.oscarvelz.candor.engine.MaskSet
 import com.oscarvelz.candor.engine.Mode
 import com.oscarvelz.candor.engine.P
 import com.oscarvelz.candor.engine.Frame4
+import com.oscarvelz.candor.engine.Col
+import com.oscarvelz.candor.engine.Lut
+import com.oscarvelz.candor.engine.Share
 import com.oscarvelz.candor.engine.Part
 import com.oscarvelz.candor.engine.Placing
 import com.oscarvelz.candor.engine.Planes
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 
@@ -57,6 +63,7 @@ class EditorActivity : Desk() {
         const val EXTRA_DRAFT = "draft"
         private const val PICK_LAYER = 77
         private const val PICK_CUBE = 78
+        private const val SAVE_LOOKS = 79
         const val MAX_PHOTOS = 12
         const val MAX_LAYERS = 30
     }
@@ -234,7 +241,7 @@ class EditorActivity : Desk() {
         if (tool != id) leaveTool(tool)
         tool = id
         view.onPenSeen = { showPanel() }; view.onPieceChanged = { if (tool == "mask") showMaskPanel() }
-        view.onStrokeEnd = null; view.onTapPoint = null; view.onCropChanged = null; view.onMoveChanged = null
+        view.pickOnce = null; view.onStrokeEnd = null; view.onTapPoint = null; view.onCropChanged = null; view.onMoveChanged = null
         view.mode = when (id) {
             "remove" -> EditMode.REMOVE; "cutout" -> EditMode.CUTOUT; "mask" -> EditMode.MASK; "blur" -> EditMode.TAP; "move" -> EditMode.MOVE
             "layers" -> EditMode.LAYERS; "crop" -> EditMode.CROP; "text" -> EditMode.TEXT; else -> EditMode.VIEW
@@ -283,8 +290,8 @@ class EditorActivity : Desk() {
 
     private fun showLooksPanel() {
         val now = lookLayer
-        panelStart("Looks", null, headBtn("Import") { pickCube() })
-        val fams = listOf("All") + (if (Recipes.mine(this).isNotEmpty()) listOf("Mine") else emptyList()) + Looks.families
+        panelStart("Looks", null, headBtn("More") { looksMenu() })
+        val fams = listOf("All") + Recipes.mine(this).map { it.family }.distinct() + Looks.families
         if (family !in fams) family = "All"
         pickStrip(fams.map { it to it }, family) { family = it; showLooksPanel() }
         val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -293,7 +300,7 @@ class EditorActivity : Desk() {
             val t = Tile(this, key, name, dp(84), dp(100)).apply { this.chosen = chosen; picture = lookThumbs[key]
                 layoutParams = LinearLayout.LayoutParams(dp(84), ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }
                 setOnClickListener { applyLook(look) }
-                if (look?.family == "Mine") setOnLongClickListener { askForgetLook(look); true } }
+                if (look != null && look.id.startsWith("my-")) setOnLongClickListener { lookMenu(look); true } }
             r.addView(t); tiles.add(t to look)
         }
         tile("none", "Original", null, now == null)
@@ -305,10 +312,9 @@ class EditorActivity : Desk() {
         s.post { val c = tiles.firstOrNull { it.first.chosen }?.first; val see = c == null || (c.left >= lookScroll && c.right <= lookScroll + s.width)
             s.scrollTo(if (see) lookScroll else (c!!.left - s.width / 2 + c.width / 2).coerceAtLeast(0), 0) }
         if (now != null) {
-            slide("Strength", 0, 100, now.opacity * 100 / 255, 100, onStart = { pushHistory("Look strength") }, onDone = { touched(); view.refresh() }) { lookLayer?.opacity = it * 255 / 100; view.refresh(true) }
+            slide("Strength", 0, 100, (now.opacity * 100f / max(1, now.full)).toInt().coerceIn(0, 100), 100, onStart = { pushHistory("Look strength") }, onDone = { touched(); view.refresh() }) { v -> lookSet().forEach { l -> l.opacity = l.full * v / 100 }; view.refresh(true) }
             row(btn("Edit recipe") { adjustId = now.id; val k = now.id; selectTool("adjust"); adjustId = k; showAdjustPanel() },
-                btn("Mask it") { openMask(now) },
-                btn("Save as mine") { ask("Name this look", now.name) { n -> val l = Recipes.keep(this, n, now.grade!!); now.lookId = l.id; now.name = n; family = "Mine"; lookScroll = 0; showLooksPanel(); toast("Saved to Mine") } })
+                btn("Mask it") { openMask(now) }, btn("Save as mine") { saveLook() })
         }
         fillThumbs(tiles)
     }
@@ -318,21 +324,71 @@ class EditorActivity : Desk() {
     private fun fillThumbs(tiles: List<Pair<Tile, Look?>>) {
         val s = view.scene() ?: return
         val run = ++lookRun
-        val skip = lookLayer?.id
+        val skip = lookSet().map { it.id }
         quietly {
-            val b = Compositor.thumb(Scene(s.base, s.layers.filter { it.id != skip }), 260)
+            val b = Compositor.thumb(Scene(s.base, s.layers.filter { it.id !in skip }), 260)
             if (lookBase?.sameAs(b) != true) { lookBase = b; synchronized(lookThumbs) { lookThumbs.clear() } }
             for ((t, l) in tiles) {
                 if (run != lookRun || isFinishing) return@quietly
-                val done = synchronized(lookThumbs) { lookThumbs[t.key] } ?: (if (l == null) b else Develops.whole(b, l.grade)).also { synchronized(lookThumbs) { lookThumbs[t.key] = it } }
+                val done = synchronized(lookThumbs) { lookThumbs[t.key] } ?: (if (l == null) b else if (l.kit != null) Compositor.full(Scene(b, Kits.lay(this, org.json.JSONArray(l.kit), b, null, find = false).layers)) else Develops.whole(b, l.grade)).also { synchronized(lookThumbs) { lookThumbs[t.key] = it } }
                 runOnUiThread { t.picture = done }
             }
         }
     }
 
+    /** The layers of the look in use: one, or all that came with a saved edit. */
+    private fun lookSet(): List<PLayer> { val l = lookLayer ?: return emptyList(); return if (l.lookId!!.startsWith("my-")) view.pLayers.filter { it.kind == Kind.ADJUST && it.lookId == l.lookId } else listOf(l) }
+
+    /** A saved edit goes on as the layers it was made of. */
+    private fun applyKit(kit: org.json.JSONArray, id: String?, label: String, place: (List<PLayer>, List<PLayer>) -> List<PLayer>) {
+        val b = view.image!!; val finds = Kits.looks(kit)
+        fun put(r: Kits.Laid) { val next = place(view.pLayers.toList(), r.layers); if (next.size > MAX_LAYERS) { toast("That would be more than $MAX_LAYERS layers"); return }
+            pushHistory(label); view.pLayers.clear(); view.pLayers.addAll(next); view.selectedPLayer = -1; touched(); view.refresh(); showPanel(); if (r.left.isNotEmpty()) toast("Left behind. ${r.left.joinToString(". ")}") }
+        if (finds) runWork("Finding the same parts here") { val r = Kits.lay(this, kit, b, id); runOnUiThread { put(r) } } else put(Kits.lay(this, kit, b, id))
+    }
+
+    /** What to take along: only groups that are in use are offered, all of them ticked. */
+    private fun askWhat(title: String, action: String, name: String?, onDone: (String, String, org.json.JSONArray) -> Unit) {
+        val ls = Kits.portable(view.pLayers); if (ls.isEmpty()) { toast("There is no adjustment on this photo yet"); return }
+        val used = ls.filter { it.mask == null }.flatMap { it.grade!!.used() }.toSet(); val masks = ls.count { it.mask != null }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; padAll(22, 6, 22, 0) }
+        fun field(hint: String, start: String) = android.widget.EditText(this).apply { setText(start); this.hint = hint; contentDescription = hint; isSingleLine = true; setTextColor(Pal.text); setHintTextColor(Pal.textSecondary); box.addView(this) }
+        val n = name?.let { field("Name", it) }; val g = name?.let { field("Group", if (family in listOf("All") + Looks.families) "Mine" else family) }
+        fun tick(t: String) = android.widget.CheckBox(this).apply { text = t; isChecked = true; setTextColor(Pal.text); buttonTintList = android.content.res.ColorStateList.valueOf(Pal.accent); minHeight = dp(44); box.addView(this) }
+        val ticks = Share.values().filter { it in used }.map { it to tick(it.label) }; val mt = if (masks > 0) tick(if (masks == 1) "1 mask" else "$masks masks") else null
+        AlertDialog.Builder(this).setTitle(title).setView(android.widget.ScrollView(this).apply { addView(box) }).setNegativeButton("Cancel", null).setPositiveButton(action) { _, _ ->
+            val k = Kits.of(view.pLayers, ticks.filter { it.second.isChecked }.map { it.first }.toSet(), mt?.isChecked == true)
+            if (k.length() == 0) toast("Nothing was chosen") else onDone(n?.text?.toString()?.trim()?.ifEmpty { null } ?: "My look", g?.text?.toString()?.trim()?.ifEmpty { null } ?: "Mine", k) }.show()
+    }
+
+    private fun asLook(name: String, group: String, k: org.json.JSONArray): Look { val o = k.getJSONObject(0)
+        // One plain layer is an ordinary look: its recipe opens in the sliders and works in a collage too.
+        val one = k.length() == 1 && !o.has("pieces") && o.getInt("op") == 255 && Mode.of(o.optString("mode")) == Mode.NORMAL
+        return Look("", name, group, if (one) Recipes.fromJson(this, o.getJSONObject("grade")) else Grade(), if (one) null else k.toString()) }
+
+    private fun saveLook() = askWhat("Save this edit as a look", "Save", lookLayer?.name?.let { "$it, mine" } ?: "My look") { n, g, k -> Recipes.keep(this, listOf(asLook(n, g, k))); family = g.takeIf { it !in Looks.families } ?: "All"; lookScroll = 0; showPanel(); toast("$n is in $g") }
+
+    private fun looksMenu() { val copied = Kits.copied(this); val mine = Recipes.mine(this)
+        val all = listOf("Save this edit as a look" to ::saveLook, "Copy these settings" to { askWhat("Copy settings", "Copy", null) { _, _, k -> Kits.copy(this, k); toast("Copied. Open another photo and paste, or use them in Several photos") } }) +
+            (if (copied != null) listOf("Paste settings" to { applyKit(copied, null, "Paste settings") { now, laid -> Kits.over(now, laid) } }) else emptyList()) +
+            listOf("Import looks or a table" to { pickCube() }) + (if (mine.isNotEmpty()) listOf("Save my looks to a file" to { shareLooks(mine) }) else emptyList())
+        choose("Looks and settings", all.map { it.first }) { all[it].second() } }
+
+    private fun lookMenu(l: Look) = choose(l.name, listOf("Rename", "Move to another group", "Update with the edit on screen", "Save to a file", "Remove")) { i -> when (i) {
+        0 -> ask("Name this look", l.name) { n -> Recipes.change(this, l.id) { Look(l.id, n, l.family, l.grade, l.kit) }; showLooksPanel() }
+        1 -> ask("Group", l.family) { g -> Recipes.change(this, l.id) { Look(l.id, l.name, g, l.grade, l.kit) }; family = g; showLooksPanel() }
+        2 -> askWhat("Update ${l.name}", "Update", null) { _, _, k -> val x = asLook(l.name, l.family, k); Recipes.change(this, l.id) { Look(l.id, l.name, l.family, x.grade, x.kit) }; synchronized(lookThumbs) { lookThumbs.remove(l.id) }; showLooksPanel(); toast("${l.name} is updated. Photos made with it stay as they are") }
+        3 -> shareLooks(listOf(l)); else -> askForgetLook(l) } }
+
+    private var toFile: List<Look> = emptyList()
+    private fun shareLooks(l: List<Look>) { toFile = l
+        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "application/octet-stream"; putExtra(Intent.EXTRA_TITLE, (if (l.size == 1) l[0].name.replace(Regex("[^\\p{L}\\p{N} _-]"), "").trim().ifEmpty { "Look" } else "My Candor looks") + ".candor") }, SAVE_LOOKS) }
+
     private fun applyLook(l: Look?) {
-        val now = lookLayer
-        if (l == null) { if (now == null) return; pushHistory("Look removed"); view.pLayers.remove(now); view.selectedPLayer = -1 }
+        val now = lookLayer; val set = lookSet()
+        if (l?.kit != null) { if (now?.lookId == l.id) return; applyKit(org.json.JSONArray(l.kit), l.id, "Look: ${l.name}") { ls, laid -> ls.filter { it !in set } + laid }; return }
+        if (l == null) { if (now == null) return; pushHistory("Look removed"); view.pLayers.removeAll(set); view.selectedPLayer = -1 }
+        else if (set.size > 1 || now?.full?.let { it != 255 } == true) { pushHistory("Look: ${l.name}"); view.pLayers.removeAll(set); addLayer(newAdjust(l.name, l.grade.copy()).apply { lookId = l.id }, select = false) }
         else if (now != null) { if (now.lookId == l.id) return; pushHistory("Look: ${l.name}"); now.grade = l.grade.copy(); now.lookId = l.id; now.name = l.name }
         else { if (full()) return; pushHistory("Look: ${l.name}"); addLayer(newAdjust(l.name, l.grade.copy()).apply { lookId = l.id }, select = false) }
         touched(); view.refresh(); showLooksPanel()
@@ -342,14 +398,23 @@ class EditorActivity : Desk() {
         .setPositiveButton("Remove") { _, _ -> Recipes.forget(this, l.id); showLooksPanel() }.setNegativeButton("Keep", null).show()
 
     private fun pickCube() {
-        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }, PICK_CUBE)
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"; putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true) }, PICK_CUBE)
     }
 
-    private fun importCube(uri: Uri) = runWork("Reading the table") {
-        val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Table"
-        val c = Cubes.import(this, uri, name)
-        val l = Recipes.keep(this, c.name, Grade().apply { cube = c })
-        runOnUiThread { family = "Mine"; lookScroll = 0; applyLook(l); showLooksPanel() }
+    /** Color tables, Adobe's preset files and Candor's own, told apart by what is in them. */
+    private fun importLooks(uris: List<Uri>) = runWork("Reading the looks") {
+        val got = ArrayList<Look>(); val left = LinkedHashSet<String>(); var last = ""
+        for (u in uris) try {
+            val name = contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Look"
+            val head = contentResolver.openInputStream(u)?.use { s -> val b = ByteArray(4096); val n = s.read(b); if (n > 0) String(b, 0, n) else "" } ?: ""
+            fun text(): String = contentResolver.openInputStream(u)!!.use { s -> val o = java.io.ByteArrayOutputStream(); val b = ByteArray(65536); while (true) { val n = s.read(b); if (n < 0) break; require(o.size() + n < 60_000_000) { "That file is too large" }; o.write(b, 0, n) }; o.toString("UTF-8") }
+            when { head.trimStart().startsWith("{") && "candor" in head -> got += Kits.import(this, text())
+                "camera-raw-settings" in head || "crs:" in head || head.trimStart().startsWith("s = {") -> { val x = Kits.xmp(text(), name.substringBeforeLast('.')); require(!x.grade.isNeutral) { "$name holds no setting that Candor has" }; got += Look("", x.name, "Imported", x.grade); left += x.left }
+                else -> { val c = Cubes.import(this, u, name); got += Look("", c.name, "Imported", Grade().apply { cube = c }) } }
+        } catch (e: Exception) { last = if (e is IllegalArgumentException && e.message != null) e.message!! else "One of the files could not be read" }
+        val l = if (got.isEmpty()) emptyList() else Recipes.keep(this, got)
+        runOnUiThread { if (l.isNotEmpty()) { family = l[0].family; lookScroll = 0; if (l.size == 1) applyLook(l[0]); showLooksPanel() }
+            toast(when { l.isEmpty() -> last; left.isNotEmpty() -> "Close to the original, not the same. Left out: ${left.joinToString(", ")}"; last.isNotEmpty() -> "${l.size} looks came in. $last"; l.size > 1 -> "${l.size} looks came in"; else -> "${l[0].name} came in" }) }
     }
 
     // ---------- adjust ----------
@@ -441,10 +506,14 @@ class EditorActivity : Desk() {
     private fun adjustBody(l: PLayer?, g: Grade) {
         panelRoom(if (adjustTab == "Curves") 1.7f else 1f)
         section(if (l != null && l.kind == Kind.PHOTO) "$adjustTab · ${l.name}" else adjustTab)
-        fun s(p: P, colors: IntArray? = null) = slide(p.label, p.min, p.max, g[p].toInt(), p.def.toInt(), colors, onStart = { adjustStart(p.label) }, onDone = { adjustDone() }) { v -> adjustLayer()?.grade?.set(p, v.toFloat()); view.refresh(true) }
+        val g0 = g.copy(); val opens = setOf(P.SHARPEN, P.VIGNETTE, P.GRAIN)
+        fun s(p: P, colors: IntArray? = null) = slide(p.label, p.min, p.max, g[p].toInt(), p.def.toInt(), colors, onStart = { adjustStart(p.label) }, onDone = { adjustDone(); if (p in opens && (adjustLayer()?.grade?.get(p) ?: 0f) == 0f != (g0[p] == 0f)) showPanel() }) { v -> adjustLayer()?.grade?.set(p, v.toFloat()); view.refresh(true) }
         when (adjustTab) {
             "Light" -> listOf(P.EXPOSURE, P.CONTRAST, P.HIGHLIGHTS, P.SHADOWS, P.WHITES, P.BLACKS).forEach { s(it) }
             "Color" -> {
+                row(btn("Pick a gray") { pickColor("Tap something that should be gray") { r, gg, b -> val lr = ln(Col.toLin(max(r, 0.02f)).toDouble()) / ln(2.0); val lg = ln(Col.toLin(max(gg, 0.02f)).toDouble()) / ln(2.0); val lb = ln(Col.toLin(max(b, 0.02f)).toDouble()) / ln(2.0)
+                    val te = (lb - lr) / 1.04; val ti = (lg - lr - 0.42 * te) / 0.44; val k = adjustStart("Pick a gray"); k[P.TEMP] = (te * 100).toFloat().coerceIn(-100f, 100f); k[P.TINT] = (ti * 100).toFloat().coerceIn(-100f, 100f); adjustDone(); showPanel() } },
+                    btn(if (g[P.MONO] > 0f) "Back to color" else "Black and white") { val k = adjustStart("Black and white"); k[P.MONO] = if (k[P.MONO] > 0f) 0f else 100f; adjustDone(); showPanel() })
                 s(P.TEMP, intArrayOf(Tracks.lch(0.68f, 0.12f, 250f), Pal.trackOff, Tracks.lch(0.78f, 0.13f, 75f)))
                 s(P.TINT, intArrayOf(Tracks.lch(0.72f, 0.13f, 150f), Pal.trackOff, Tracks.lch(0.68f, 0.15f, 330f)))
                 s(P.VIBRANCE); s(P.SATURATION)
@@ -453,21 +522,35 @@ class EditorActivity : Desk() {
             "Mixer" -> mixer(g)
             "Grading" -> {
                 val hues = Tracks.hues()
-                for ((h, c) in listOf(P.SH_HUE to P.SH_SAT, P.MID_HUE to P.MID_SAT, P.HI_HUE to P.HI_SAT)) { s(h, hues); s(c) }
-                s(P.BALANCE)
+                fun dot(vararg p: P) = if (p.any { g[it] != 0f }) " •" else ""
+                pickRow(listOf(0 to "Shadows" + dot(P.SH_SAT, P.SH_LUM), 1 to "Mids" + dot(P.MID_SAT, P.MID_LUM), 2 to "Lights" + dot(P.HI_SAT, P.HI_LUM), 3 to "All" + dot(P.ALL_SAT, P.ALL_LUM)), toneOf) { toneOf = it; showPanel() }
+                val t = listOf(Triple(P.SH_HUE, P.SH_SAT, P.SH_LUM), Triple(P.MID_HUE, P.MID_SAT, P.MID_LUM), Triple(P.HI_HUE, P.HI_SAT, P.HI_LUM), Triple(P.ALL_HUE, P.ALL_SAT, P.ALL_LUM))[toneOf]
+                s(t.first, hues); s(t.second); s(t.third); if (toneOf < 3) { s(P.BLENDING); s(P.BALANCE) }
             }
-            "Detail" -> { listOf(P.TEXTURE, P.CLARITY, P.DEHAZE, P.SHARPEN, P.DENOISE).forEach { s(it) }; note("Double tap the photo to zoom in; sharpness and noise only show their real size close up.") }
-            "Effects" -> listOf(P.VIGNETTE, P.GRAIN, P.FADE, P.GLOW, P.HALATION).forEach { s(it) }
+            "Detail" -> { listOf(P.TEXTURE, P.CLARITY, P.DEHAZE, P.SHARPEN).forEach { s(it) }; if (g[P.SHARPEN] > 0f) { s(P.SHARP_RADIUS); s(P.SHARP_EDGES) }; s(P.DENOISE); note("Double tap the photo to zoom in; sharpness and noise only show their real size close up.") }
+            // The finer sliders come only once the first one is in use.
+            "Effects" -> { s(P.VIGNETTE); if (g[P.VIGNETTE] != 0f) { s(P.VIG_MID); s(P.VIG_SOFT); s(P.VIG_ROUND) }; s(P.GRAIN); if (g[P.GRAIN] > 0f) { s(P.GRAIN_SIZE); s(P.GRAIN_ROUGH) }; listOf(P.FADE, P.GLOW, P.HALATION).forEach { s(it) } }
         }
     }
 
     private fun tabUsed(t: String, g: Grade): Boolean = when (t) {
         "Light" -> listOf(P.EXPOSURE, P.CONTRAST, P.HIGHLIGHTS, P.SHADOWS, P.WHITES, P.BLACKS).any { g[it] != 0f }
-        "Color" -> listOf(P.TEMP, P.TINT, P.VIBRANCE, P.SATURATION).any { g[it] != 0f }
-        "Curves" -> g.hasCurves; "Mixer" -> g.hasMix; "Grading" -> g[P.SH_SAT] + g[P.MID_SAT] + g[P.HI_SAT] > 0f
+        "Color" -> listOf(P.TEMP, P.TINT, P.VIBRANCE, P.SATURATION, P.MONO).any { g[it] != 0f }
+        "Curves" -> g.hasCurves; "Mixer" -> g.hasMix || g.hasSpots; "Grading" -> listOf(P.SH_SAT, P.MID_SAT, P.HI_SAT, P.ALL_SAT, P.SH_LUM, P.MID_LUM, P.HI_LUM, P.ALL_LUM).any { g[it] != 0f }
         "Detail" -> listOf(P.TEXTURE, P.CLARITY, P.DEHAZE, P.SHARPEN, P.DENOISE).any { g[it] != 0f }
         else -> listOf(P.VIGNETTE, P.GRAIN, P.FADE, P.GLOW, P.HALATION).any { g[it] != 0f }
     }
+
+    private var toneOf = 0
+    private var spotAt = -1
+
+    /** The next tap on the photo answers with the color there, as the open recipe receives it. */
+    private fun pickColor(say: String, onPick: (Float, Float, Float) -> Unit) { toast(say)
+        view.pickOnce = { p -> val me = adjustLayer(); val i = if (me == null) view.pLayers.size else view.pLayers.indexOf(me); val b = view.image!!
+            if (me?.kind == Kind.PHOTO) { val c = photoColor(p); onPick(Color.red(c) / 255f, Color.green(c) / 255f, Color.blue(c) / 255f) } else {
+            val s = Compositor.thumb(Scene(b, view.pLayers.take(i).map { it.snap() }), 1200); val k = s.width / b.width.toFloat(); var r = 0; var g = 0; var bl = 0; var n = 0
+            for (y in -2..2) for (x in -2..2) { val c = s.getPixel((p.x * k + x).toInt().coerceIn(0, s.width - 1), (p.y * k + y).toInt().coerceIn(0, s.height - 1)); r += Color.red(c); g += Color.green(c); bl += Color.blue(c); n += 255 }
+            onPick(r / n.toFloat(), g / n.toFloat(), bl / n.toFloat()) } } }
 
     private fun curves(g: Grade) {
         pickRow(listOf(0 to "All", 1 to "Red", 2 to "Green", 3 to "Blue"), curveCh) { curveCh = it; showPanel() }
@@ -483,8 +566,21 @@ class EditorActivity : Desk() {
 
     private fun mixer(g: Grade) {
         val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for (b in Band.values()) r.addView(swatch(Tracks.lch(0.70f, 0.14f, b.hue), b == band) { band = b; showPanel() }.apply { contentDescription = b.label })
+        for (b in Band.values()) r.addView(swatch(Tracks.lch(0.70f, 0.14f, b.hue), spotAt < 0 && b == band) { band = b; spotAt = -1; showPanel() }.apply { contentDescription = b.label })
+        if (spotAt >= g.spots.size) spotAt = -1
+        g.spots.forEachIndexed { i, p -> r.addView(swatch(Tracks.lch(p.l, p.c, p.h), spotAt == i) { spotAt = i; showPanel() }.apply { contentDescription = "Picked color ${i + 1}" }) }
+        if (g.spots.size < 8) r.addView(TextView(this).apply { text = "+ Pick"; textSize = 13f; setTextColor(Pal.accentBright); gravity = Gravity.CENTER; padAll(12, 8, 12, 8); contentDescription = "Pick a color from the photo"; background = pressBg(Pal.sunken, Pal.border, 14)
+            setOnClickListener { pickColor("Tap the color to change") { r0, g0, b0 -> val now = adjustLayer()?.grade ?: Grade(); val e = now.only(setOf(Share.LIGHT, Share.COLOR, Share.CURVES)).also { for (x in listOf(P.VIBRANCE, P.SATURATION, P.MONO)) it[x] = 0f }; val c = floatArrayOf(r0, g0, b0); Lut.Eval(e).run(c, FloatArray(3)); val o = FloatArray(3); Guide.lab(c[0], c[1], c[2], o)
+                val n = Grade.Spot(o[0], hypot(o[1], o[2]), ((Math.toDegrees(atan2(o[2], o[1]).toDouble()) + 360) % 360).toFloat()); val t = adjustStart("Pick a color"); t.spots = t.spots + n; spotAt = t.spots.lastIndex; adjustDone(); showPanel() } } })
         put(strip(r), 8)
+        if (spotAt >= 0) { val p = g.spots[spotAt]; val at = spotAt
+            fun q(name: String, lo: Int, v: Float, rest: Int, colors: IntArray?, set: (Grade.Spot, Float) -> Grade.Spot) = slide(name, lo, 100, v.toInt(), rest, colors, onStart = { adjustStart(name) }, onDone = { adjustDone() }) { x -> adjustLayer()?.grade?.let { k -> k.spots = k.spots.mapIndexed { j, o -> if (j == at) set(o, x.toFloat()) else o } }; view.refresh(true) }
+            val c = max(0.1f, p.c)
+            q("Picked hue", -100, p.hue, 0, intArrayOf(Tracks.lch(p.l, c, p.h - 45), Tracks.lch(p.l, c, p.h), Tracks.lch(p.l, c, p.h + 45))) { o, x -> o.copy(hue = x) }
+            q("Picked strength", -100, p.sat, 0, intArrayOf(Tracks.lch(p.l, 0f, p.h), Tracks.lch(p.l, c, p.h), Tracks.lch(p.l, c * 2, p.h))) { o, x -> o.copy(sat = x) }
+            q("Picked lightness", -100, p.lum, 0, intArrayOf(Tracks.lch(p.l * 0.5f, c, p.h), Tracks.lch(p.l, c, p.h), Tracks.lch(min(1f, p.l * 1.35f), c, p.h))) { o, x -> o.copy(lum = x) }
+            q("Reach", 0, p.reach, 40, null) { o, x -> o.copy(reach = x) }
+            row(btn("Forget this color") { val k = adjustStart("Forget a color"); k.spots = k.spots.filterIndexed { j, _ -> j != at }; spotAt = -1; adjustDone(); showPanel() }); return }
         val i = band.ordinal * 3
         val tracks = listOf(intArrayOf(Tracks.lch(0.7f, 0.14f, band.hue - 32), Tracks.lch(0.7f, 0.14f, band.hue), Tracks.lch(0.7f, 0.14f, band.hue + 32)),
             intArrayOf(Tracks.lch(0.7f, 0f, band.hue), Tracks.lch(0.7f, 0.08f, band.hue), Tracks.lch(0.7f, 0.17f, band.hue)),
@@ -546,7 +642,8 @@ class EditorActivity : Desk() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK || data == null) return
-        if (requestCode == PICK_CUBE) { data.data?.let { importCube(it) }; return }
+        if (requestCode == SAVE_LOOKS) { val l = toFile; data.data?.let { u -> runWork("Saving the looks") { val t = Kits.export(this, l).toByteArray(); contentResolver.openOutputStream(u, "w")!!.use { it.write(t) }; runOnUiThread { toast(if (l.size == 1) "${l[0].name} is saved. Open the file with Import on any phone with Candor" else "${l.size} looks are saved in one file") } } }; return }
+        if (requestCode == PICK_CUBE) { val u = data.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(data.data); if (u.isNotEmpty()) importLooks(u); return }
         if (requestCode != PICK_LAYER) return
         val uris = data.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(data.data)
         val room = MAX_PHOTOS - view.pLayers.count { it.kind == Kind.PHOTO }

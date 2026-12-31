@@ -4,6 +4,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 
 /**
  * What a pixel cannot know by itself: the light around it. Measured once
@@ -86,7 +87,7 @@ object Develop {
         var m = 0f
         // The three steps feed each other, so their reaches add up.
         if (g[P.TEXTURE] != 0f) m += texR(p) * 3f + 3
-        if (g[P.SHARPEN] > 0f) m += 0.85f * p.scale * max(1f, p.side / 3600f) * 3f + 3
+        if (g[P.SHARPEN] > 0f) m += 0.85f * g[P.SHARP_RADIUS] / 10f * p.scale * max(1f, p.side / 3600f) * 3f + 3
         if (g[P.DENOISE] > 0f) m += noiseR(p) * 4f + 2
         return ceil(m).toInt() + 1
     }
@@ -151,12 +152,12 @@ object Develop {
             } }
         }
         val sh = g[P.SHARPEN] / 100f
-        val sr = 0.85f * p.scale * max(1f, p.side / 3600f)
+        val sr = 0.85f * g[P.SHARP_RADIUS] / 10f * p.scale * max(1f, p.side / 3600f)
         if (sh > 0f && sr >= 0.32f) {
-            val bl = out.copyOf(); Planes.gauss(bl, w, h, sr)
+            val bl = out.copyOf(); Planes.gauss(bl, w, h, sr); val ed = g[P.SHARP_EDGES] / 100f; val g0 = 0.002f + 0.022f * ed; val g1 = 0.012f + 0.068f * ed
             Par.rows(h) { a, b -> for (i in a * w until b * w) {
                 val d = out[i] - bl[i]
-                val gate = Lut.Eval.smooth(0.002f, 0.012f, abs(d))          // flat skies stay flat
+                val gate = Lut.Eval.smooth(g0, g1, abs(d))          // flat skies stay flat
                 val e = d * sh * 2.6f * gate
                 out[i] += e.coerceIn(-0.14f, 0.10f)                          // no white outlines
             } }
@@ -266,7 +267,12 @@ object Develop {
         val R = px.r; val G = px.g; val B = px.b; val A = px.a
         val vg = g[P.VIGNETTE] / 100f; val gr = g[P.GRAIN] / 100f
         // Grain is laid on the picture, not on the screen: it keeps its size at every export.
-        val cells = min(1500f, p.side.toFloat())
+        val size = g[P.GRAIN_SIZE]; val cells = min(1500f, p.side.toFloat()) * (if (size == 25f) 1f else 2f.pow((25f - size) / 37.5f))
+        val rough = (g[P.GRAIN_ROUGH] - 50f) / 50f
+        // Vignette: where it begins, how softly, and whether it follows the frame or a circle.
+        val vc = 1.04f * (0.3f + 0.7f * g[P.VIG_MID] / 50f); val vw = max(0.02f, 0.86f * g[P.VIG_SOFT] / 50f); val v0 = max(0f, vc - vw); val v1 = vc + vw
+        val rd = g[P.VIG_ROUND] / 100f; val dg = kotlin.math.sqrt(2f / (p.aspect * p.aspect + 1f)); val rx = if (rd > 0) 1f + (p.aspect * dg - 1f) * rd else 1f; val ry = if (rd > 0) 1f + (dg - 1f) * rd else 1f
+        val box = 1f - rd * 3f
         val cx = if (p.aspect >= 1) cells else cells * p.aspect
         val cy = if (p.aspect >= 1) cells / p.aspect else cells
         // Drawn smaller than a grain, several grains share a pixel and average out.
@@ -275,7 +281,7 @@ object Develop {
         // Column places are the same for every row: worked out once.
         val gi = IntArray(w); val gf = FloatArray(w); val vx = FloatArray(w); var g0 = 0; var gn = 0
         for (x in 0 until w) {
-            val u = p.u0 + (x + 0.5f) * p.du; val ux = (u - 0.5f) * 2f; vx[x] = ux * ux
+            val u = p.u0 + (x + 0.5f) * p.du; val ux = (u - 0.5f) * 2f; vx[x] = ux * ux * rx * rx
             val gx = u * cx; val ix = kotlin.math.floor(gx).toInt(); if (x == 0) g0 = ix
             gi[x] = ix - g0; gf[x] = gx - ix; gn = gi[x] + 2
         }
@@ -287,14 +293,16 @@ object Develop {
                 if (gr > 0f) {
                     val gy = v * cy; val iy = kotlin.math.floor(gy).toInt(); val fy = gy - iy
                     for (x in 0 until gn) line[x] = hash(g0 + x, iy) * (1 - fy) + hash(g0 + x, iy + 1) * fy
+                    if (rough > 0f) for (x in 0 until gn) line[x] *= 1f + rough * (0.6f + 1.6f * hash(kotlin.math.floor((g0 + x) / 5f).toInt() + 7919, kotlin.math.floor(iy / 5f).toInt()))
+                    else if (rough < 0f) { var a = line[0]; for (x in 1 until gn - 1) { val b = line[x]; line[x] = b * (1f + rough * 0.55f) - rough * 0.35f * (a + line[x + 1]); a = b } }
                 }
-                val vy = (v - 0.5f) * 2f
+                val vy = (v - 0.5f) * 2f * ry
                 var i = yy * w
                 for (x in 0 until w) {
                     if (A[i] == 0f) { i++; continue }
                     var r = R[i]; var gg = G[i]; var b = B[i]
                     if (vg != 0f) {
-                        val e = Lut.Eval.smooth(0.18f, 1.9f, vx[x] + vy * vy)
+                        val e = Lut.Eval.smooth(v0, v1, if (rd < 0f) (vx[x].pow(box) + (vy * vy).pow(box)).pow(1f / box) else vx[x] + vy * vy)
                         if (vg < 0) { val k = 1f + vg * 0.92f * e; r *= k; gg *= k; b *= k }
                         else { val k = vg * 0.85f * e; r += (1f - r) * k; gg += (1f - gg) * k; b += (1f - b) * k }
                     }

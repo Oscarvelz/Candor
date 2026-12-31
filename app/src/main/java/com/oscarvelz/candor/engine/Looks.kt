@@ -1,7 +1,7 @@
 package com.oscarvelz.candor.engine
 
-/** A named recipe. [strength] in the editor is the opacity of the layer it becomes. */
-class Look(val id: String, val name: String, val family: String, val grade: Grade)
+/** A named recipe. Its strength in the editor is the opacity of the layer it becomes. [kit] holds a whole edit of several layers and masks, as text. */
+class Look(val id: String, val name: String, val family: String, val grade: Grade, val kit: String? = null)
 
 /**
  * The house looks. Each one is a full recipe (curve, colour mixer, split

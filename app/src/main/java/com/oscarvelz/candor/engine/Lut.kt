@@ -187,8 +187,10 @@ class Lut private constructor(private val t: FloatArray) {
         private val sat = g[P.SATURATION] / 100f
         private val vib = g[P.VIBRANCE] / 100f
         private val curves = if (g.hasCurves) Array(4) { Grade.curveTable(g.curves[it]) } else null
-        private val split = g[P.SH_SAT] != 0f || g[P.MID_SAT] != 0f || g[P.HI_SAT] != 0f
-        private val lab = split || g.hasMix || sat != 0f || vib != 0f
+        private val split = g[P.SH_SAT] != 0f || g[P.MID_SAT] != 0f || g[P.HI_SAT] != 0f || g[P.SH_LUM] != 0f || g[P.MID_LUM] != 0f || g[P.HI_LUM] != 0f || g[P.ALL_SAT] != 0f || g[P.ALL_LUM] != 0f
+        private val mono = 1f - g[P.MONO] / 100f
+        private val spots = g.spots.filter { it.hue != 0f || it.sat != 0f || it.lum != 0f }.toTypedArray()
+        private val lab = split || g.hasMix || mono < 1f || spots.isNotEmpty() || sat != 0f || vib != 0f
         private val tone = con != 0f || wh != 0f || bl != 0f
         private val light = g[P.EXPOSURE] != 0f || g[P.TEMP] != 0f || g[P.TINT] != 0f
 
@@ -259,6 +261,19 @@ class Lut private constructor(private val t: FloatArray) {
             var C = sqrt(a * a + b * b)
             var h = atan2(b, a) * DEG
             if (h < 0) h += 360f
+            if (spots.isNotEmpty()) {
+                // All of them look at the color as it came in, so their order does not matter.
+                val c0 = C; val h0 = h; val l0 = L
+                for (p in spots) {
+                    val open = 0.35f + p.reach / 100f * 1.65f
+                    // Hue says little where there is hardly any color: there only strength counts.
+                    val sure = smooth(0.01f, 0.05f, min(c0, p.c)); var dh = kotlin.math.abs(h0 - p.h); if (dh > 180f) dh = 360f - dh
+                    val x = sure * dh / (26f * open); val y = (c0 - p.c) / (0.09f * open); val z = (l0 - p.l) / (0.34f * open)
+                    val w = 1f - smooth(0.45f, 1f, sqrt(x * x + y * y + z * z)); if (w <= 0f) continue
+                    h += p.hue / 100f * 45f * w; C *= 1f + p.sat / 100f * w; val dl = p.lum / 100f * w; L *= 1f + dl * (if (dl > 0) 0.35f else 0.5f)
+                }
+                if (h < 0) h += 360f else if (h >= 360f) h -= 360f
+            }
             if (g.hasMix) {
                 val w = smooth(0.012f, 0.05f, C)
                 if (w > 0f) {
@@ -283,13 +298,14 @@ class Lut private constructor(private val t: FloatArray) {
                 C *= 1f + vib * (if (vib > 0) 1.15f * muted * skin + 0.08f else 0.85f)
             }
             if (sat != 0f) C *= if (sat > 0) 1f + sat * 0.9f else 1f + sat
-            C = max(C, 0f)
+            C = max(C, 0f) * mono
             val hr = h / DEG
             a = C * cos(hr); b = C * sin(hr)
             if (split) {
                 val mid = 0.55f - g[P.BALANCE] / 100f * 0.25f
-                val ws = 1f - smooth(0.05f, mid + 0.18f, L)
-                val wh = smooth(mid - 0.18f, 0.97f, L)
+                val over = 0.18f * g[P.BLENDING] / 50f
+                val ws = 1f - smooth(0.05f, mid + over, L)
+                val wh = smooth(mid - over, 0.97f, L)
                 val wm = max(0f, 1f - ws - wh)
                 // Tints fade out at pure black and pure white, so both stay clean.
                 val ends = smooth(0f, 0.16f, L) * (1f - 0.75f * smooth(0.93f, 1f, L))
@@ -299,7 +315,10 @@ class Lut private constructor(private val t: FloatArray) {
                     val r = g[hp] / DEG
                     a += k * cos(r); b += k * sin(r)
                 }
-                add(P.SH_HUE, P.SH_SAT, ws); add(P.MID_HUE, P.MID_SAT, wm); add(P.HI_HUE, P.HI_SAT, wh)
+                add(P.SH_HUE, P.SH_SAT, ws); add(P.MID_HUE, P.MID_SAT, wm); add(P.HI_HUE, P.HI_SAT, wh); add(P.ALL_HUE, P.ALL_SAT, 1f)
+                val dl = (g[P.SH_LUM] * ws + g[P.MID_LUM] * wm + g[P.HI_LUM] * wh + g[P.ALL_LUM]) / 100f
+                // Black stays black and white stays white; between them the light bends.
+                if (dl != 0f) L += dl * 0.72f * L * (1f - L)
             }
             L = L.coerceIn(0f, 1f)
             Col.labToLin(L, a, b, s)

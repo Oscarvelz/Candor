@@ -440,6 +440,36 @@ class DeviceTest {
         press(a, "Text"); ui { v.layers.add(TLayer("Beijing", 0.5f, 0.85f, 0.13f, Color.WHITE, 2)); v.selectedLayer = 0 }; ui { a.selectTool("text") }; settle(a); shot("29-text"); ui { a.finish() }
     }
 
+    @Test fun f1_layersExactly() {
+        val a = editor("china.jpg", "layers"); val v = a.view; val p = at(v)
+        ui { a.addPhotos(listOf(asset("chelsea.png"), asset("coffee.png"), asset("flower.jpg"))) }; settle(a); SystemClock.sleep(600)
+        ui { assertEquals(3, v.pLayers.size); v.pLayers.forEachIndexed { i, l -> l.scale = 120f / l.lw; l.cx = 110f + i * 190; l.cy = 120f + i * 47; l.rotation = if (i == 1) 20f else 0f }; v.selectedPLayer = 0; v.refresh(); a.selectTool("layers") }; settle(a)
+        press(a, "Place"); settle(a); shot("90-place"); count(a, "Layers, place", v)
+        // Type a number: the frame stands there, to a fraction of a pixel.
+        fun type(button: String, value: String) { press(a, button); SystemClock.sleep(500); val u = ins.uiAutomation; val root = u.rootInActiveWindow; fun f(n: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? { if (n == null) return null; if (n.className == "android.widget.EditText") return n; for (i in 0 until n.childCount) f(n.getChild(i))?.let { return it }; return null }
+            f(root)!!.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, android.os.Bundle().apply { putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) }); SystemClock.sleep(200); u.rootInActiveWindow.findAccessibilityNodeInfosByText("OK").first { it.isClickable }.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK); SystemClock.sleep(500); settle(a) }
+        var name = ""; ui { fun f(x: View): String? = if (x is android.widget.TextView && x.text.startsWith("Left ")) x.text.toString() else if (x is ViewGroup) (0 until x.childCount).firstNotNullOfOrNull { f(x.getChildAt(it)) } else null
+            name = f(a.window.decorView)!! }
+        type(name, "37"); ui { assertEquals(37f, v.pLayers[0].frame().l, 0.01f) }
+        press(a, "Undo"); settle(a); ui { assertEquals(110f, v.pLayers[0].cx, 0.01f) }
+        // One press is one pixel; holding goes on, and one undo takes the whole hold back.
+        press(a, "Right one pixel"); settle(a); ui { assertEquals(111f, v.pLayers[0].cx, 0.01f) }; press(a, "Turn right a little"); settle(a); ui { assertEquals(0.1f, v.pLayers[0].rotation, 0.001f) }; press(a, "Undo"); press(a, "Undo"); settle(a)
+        var r = FloatArray(2); ui { val b = find(a.window.decorView, "Down one pixel")!!; b.requestRectangleOnScreen(android.graphics.Rect(0, 0, b.width, b.height), true); val q = IntArray(2); b.getLocationOnScreen(q); r = floatArrayOf(q[0] + b.width / 2f, q[1] + b.height / 2f) }; drag(r[0], r[1], r[0], r[1], holdMs = 1100, steps = 1); settle(a)
+        var y = 0f; ui { y = v.pLayers[0].cy }; say("holding Down for a second moved the layer ${(y - 120).toInt()} pixels"); assertTrue(y > 122); press(a, "Undo"); settle(a); ui { assertEquals(120f, v.pLayers[0].cy, 0.01f) }
+        // Three at once.
+        press(a, "Pick more"); ui { val ids = v.pLayers.map { it.id }; v.picked.add(ids[1]); v.picked.add(ids[2]); v.refresh(); a.selectTool("layers") }
+        ui { val ids = v.pLayers.map { it.id }; v.selectedPLayer = 0; v.picked.addAll(ids.drop(1)); assertEquals(3, v.together(v.pLayers[0]).size) }; press(a, "Place"); settle(a); shot("91-three-picked")
+        press(a, "Top edges"); settle(a); ui { val t = v.pLayers.map { it.frame().t }; assertEquals(t[0], t[1], 0.02f); assertEquals(t[1], t[2], 0.02f) }
+        press(a, "Even gaps across"); settle(a); ui { val f = v.pLayers.map { it.frame() }; assertEquals(f[1].l - f[0].r, f[2].l - f[1].r, 0.02f) }; shot("92-aligned"); count(a, "Layers, three picked", v)
+        press(a, "Group"); settle(a); ui { val g = v.pLayers[0].group; assertTrue(g != 0L && v.pLayers.all { it.group == g }) }
+        // Drag one of a group: all go the same way.
+        var was = emptyList<Pair<Float, Float>>(); var c = FloatArray(2); ui { was = v.pLayers.map { it.cx to it.cy }; c = floatArrayOf(p[0] + v.toViewX(v.pLayers[1].cx), p[1] + v.toViewY(v.pLayers[1].cy)) }
+        drag(c[0], c[1], c[0] + 30, c[1] + 160); settle(a); ui { val d = v.pLayers.mapIndexed { i, l -> l.cx - was[i].first to l.cy - was[i].second }; assertTrue("the group did not move", d[1].second > 20); for (q in d) { assertEquals(d[0].first, q.first, 0.01f); assertEquals(d[0].second, q.second, 0.01f) } }; shot("93-group-moved")
+        // Groups outlive the draft file and undo.
+        val before = v.pLayers.map { it.group }; press(a, "Ungroup"); settle(a); ui { assertTrue(v.pLayers.all { it.group == 0L }) }; press(a, "Undo"); settle(a); ui { assertEquals(before, v.pLayers.map { it.group }) }
+        press(a, "To top"); settle(a); ui { assertEquals(2, v.selectedPLayer) }; press(a, "To bottom"); settle(a); ui { assertEquals(0, v.selectedPLayer); a.finish() }
+    }
+
     @Test fun e4_removeCutoutSelect() {
         val ai = models(); val a = editor("china.jpg", "remove"); val v = a.view; val p = at(v)
         ui { v.brushRadiusImg = 20f }; var q = FloatArray(4); ui { q = floatArrayOf(p[0] + v.toViewX(405f), p[1] + v.toViewY(243f), p[0] + v.toViewX(500f), p[1] + v.toViewY(243f)) }
@@ -580,6 +610,47 @@ class DeviceTest {
         val r = Photos.save(app, b, "Candor_own_${System.currentTimeMillis()}", Photos.Format.JPEG)!!; assertNull(Drafts.ofExport(app, r.uri)); Drafts.noteExport(dir, r.bytes, r.sha)
         assertEquals(id, Drafts.ofExport(app, r.uri)!!.id); assertNull(Drafts.ofExport(app, Uri.parse(assetUri("flower.jpg")))); app.contentResolver.delete(r.uri, null, null); Drafts.delete(Drafts.Draft(id, dir, 0))
     }
+
+    // ---------- looks and settings ----------
+
+    @Test fun g1_kits() {
+        val china = asset("china.jpg"); val cat = asset("chelsea.png")
+        val sky = PLayer(1, "Sky", Drafts.BLANK, Drafts.BLANK, null, 320f, 213f, 1f, 0f, kind = Kind.ADJUST, grade = Grade.of(P.EXPOSURE to -40), lw = 640, lh = 427).apply { mask = MaskSet(listOf(Part(By.SKY, plate = PLayer.plateOf(china), p = floatArrayOf(0f)))) }
+        val hand = PLayer(2, "By hand", Drafts.BLANK, Drafts.BLANK, null, 320f, 213f, 1f, 0f, kind = Kind.ADJUST, grade = Grade.of(P.EXPOSURE to 40), lw = 640, lh = 427).apply { mask = MaskSet(listOf(Part(By.BRUSH, plate = PLayer.plateOf(china), p = floatArrayOf(0f)))) }
+        val line = PLayer(3, "Linear", Drafts.BLANK, Drafts.BLANK, null, 320f, 213f, 1f, 0f, kind = Kind.ADJUST, grade = Grade.of(P.TEMP to 40), lw = 640, lh = 427).apply { mask = MaskSet(listOf(Part(By.LINEAR, p = floatArrayOf(.5f, .1f, .5f, .5f)))) }
+        val g = Grade.of(P.EXPOSURE to 12, P.TEMP to 30, P.GRAIN to 40, P.GRAIN_SIZE to 60).apply { spots = listOf(Grade.Spot(.6f, .1f, 40f, sat = 50f)); curves[0] = listOf(Grade.Pt(0f, .1f), Grade.Pt(1f, .9f)) }
+        val k = Kits.of(listOf(adjust(china, g), sky, hand, line), Share.values().toSet() - Share.LIGHT, true); assertEquals(4, k.length())
+        val r = Kits.lay(app, k, cat, null, find = false); assertEquals(listOf(P.TEMP to 30f, P.EXPOSURE to 0f), listOf(P.TEMP to r.layers[0].grade!![P.TEMP], P.EXPOSURE to r.layers[0].grade!![P.EXPOSURE])); assertEquals(g.spots, r.layers[0].grade!!.spots); assertEquals(g.curves[0], r.layers[0].grade!!.curves[0]); assertEquals(2, r.layers.size); assertEquals(cat.width, r.layers[1].lw)
+        if (models()) { val f = Kits.lay(app, k, china, null); assertEquals(3, f.layers.size); assertEquals(1, f.left.size); val pl = f.layers.first { it.name == "Sky" }.mask!!.parts[0].plate!!; assertTrue("the sky was not found again", pl.sample(.05f, .05f) > .9f && pl.sample(.3f, .4f) < .1f)
+            val none = Kits.lay(app, k, asset("flower.jpg"), null); assertEquals(2, none.layers.size); say("a copied edit on a photo without sky: ${none.left}") }
+        // The file for another phone, and back.
+        val cube = Cubes.keep(app, "Test table", "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n0.9 0.9 0.9\n"); val t = Kits.export(app, listOf(com.oscarvelz.candor.engine.Look("a", "One", "Trips", g.copy().also { it.cube = cube }), com.oscarvelz.candor.engine.Look("b", "Two", "Trips", Grade(), k.toString())))
+        val back = Kits.import(app, t); assertEquals(listOf("One", "Two"), back.map { it.name }); assertEquals("Trips", back[0].family); assertEquals(30f, back[0].grade[P.TEMP], 0f); assertTrue(back[0].grade.cube != null && back[0].grade.cube!!.id != cube.id); assertEquals(4, org.json.JSONArray(back[1].kit!!).length())
+        for (bad in listOf("", "{}", "{\"candor\":2}", "[1,2]")) try { Kits.import(app, bad); fail("read $bad") } catch (e: Exception) { }
+        // A preset written by hand in the two formats Adobe uses.
+        val x = Kits.xmp("""<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description crs:PresetType="Normal" crs:Exposure2012="+1.10" crs:Contrast2012="-20" crs:Vibrance="+15" crs:HueAdjustmentRed="+10" crs:SaturationAdjustmentBlue="-30" crs:SplitToningShadowHue="220" crs:SplitToningShadowSaturation="25" crs:PostCropVignetteAmount="-18" crs:PostCropVignetteMidpoint="35" crs:GrainAmount="22" crs:ConvertToGrayscale="False" crs:ParametricLights="+12"><crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Warm &amp; soft</rdf:li></rdf:Alt></crs:Name><crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 20</rdf:li><rdf:li>128, 134</rdf:li><rdf:li>255, 240</rdf:li></rdf:Seq></crs:ToneCurvePV2012></rdf:Description></rdf:RDF></x:xmpmeta>""", "file")
+        say("a hand-written XMP preset: ${x.name}, exposure ${x.grade[P.EXPOSURE]}, shadow hue ${x.grade[P.SH_HUE]}, left out ${x.left}"); assertEquals("Warm & soft", x.name); assertEquals(50f, x.grade[P.EXPOSURE], .1f); assertEquals(-20f, x.grade[P.CONTRAST], 0f); assertEquals(10f, x.grade.mix[0], 0f); assertEquals(-30f, x.grade.mix[16], 0f); assertTrue(x.grade[P.SH_HUE] in 225f..285f); assertEquals(35f, x.grade[P.VIG_MID], 0f); assertEquals(3, x.grade.curves[0].size); assertEquals(listOf("region curve"), x.left)
+        val y = Kits.xmp("s = {\n id = \"x\",\n title = \"Old one\",\n value = {\n settings = {\n Clarity2012 = 25,\n Saturation = -100,\n ToneCurvePV2012 = {\n 0,\n 0,\n 100,\n 120,\n 255,\n 255,\n },\n },\n },\n}\n", "file"); assertEquals("Old one", y.name); assertEquals(25f, y.grade[P.CLARITY], 0f); assertEquals(-100f, y.grade[P.SATURATION], 0f); assertEquals(3, y.grade.curves[0].size)
+    }
+
+    @Test fun g2_looksByTouch() {
+        val a = editor("china.jpg", "adjust"); val v = a.view; val p = at(v)
+        press(a, "Mixer"); press(a, "Pick a color from the photo"); SystemClock.sleep(300); var q = FloatArray(2); ui { q = floatArrayOf(p[0] + v.toViewX(200f), p[1] + v.toViewY(330f)) }; drag(q[0], q[1], q[0], q[1], steps = 1)
+        until("the picked color") { v.pLayers.lastOrNull()?.grade?.spots?.size == 1 }; val before = v.image; slide(a, "Picked hue", 0.25f); settle(a); shot("a0-picked-color"); count(a, "Mixer, picked color", v); ui { assertTrue(v.pLayers.last().grade!!.spots[0].hue > 30) }
+        press(a, "Grading"); press(a, "Shadows"); slide(a, "Shadow strength", 0.2f); slide(a, "Shadow light", -0.1f); settle(a); shot("a1-grading"); count(a, "Grading", v)
+        press(a, "Effects"); slide(a, "Vignette", -0.2f); settle(a); shot("a2-vignette"); count(a, "Effects, vignette in use", v); slide(a, "Midpoint", -0.1f); settle(a); ui { assertTrue(v.pLayers.last().grade!![P.VIG_MID] < 45f) }
+        press(a, "Color"); press(a, "Black and white"); settle(a); shot("a3-mono"); press(a, "Back to color"); settle(a)
+        press(a, "Looks"); press(a, "More"); SystemClock.sleep(500); shot("a4-menu"); tapText("Save this edit as a look"); SystemClock.sleep(500); shot("a5-save"); tapText("Save"); SystemClock.sleep(900); settle(a); shot("a6-saved"); assertTrue(Recipes.mine(app).any { it.name == "My look" && it.grade.hasSpots })
+        press(a, "More"); SystemClock.sleep(400); tapText("Copy these settings"); SystemClock.sleep(500); tapText("Copy"); SystemClock.sleep(500); val was = v.pLayers.last().grade!!; ui { a.finish() }
+        val b = editor("coffee.png", "looks"); press(b, "More"); SystemClock.sleep(400); tapText("Paste settings"); SystemClock.sleep(500); settle(b); shot("a7-pasted"); ui { assertEquals(was, b.view.pLayers.last().grade) }; press(b, "Undo"); settle(b); ui { assertEquals(0, b.view.pLayers.size); b.finish() }
+        // In a batch too.
+        val out = Batch.run(app, asset("flower.jpg"), BatchPlan(kit = Kits.copied(app).toString(), look = Grade())); assertTrue(!out.sameAs(asset("flower.jpg"))); Recipes.mine(app).filter { it.name == "My look" }.forEach { Recipes.forget(app, it.id) }
+    }
+
+    /** Press a word in a dialog, as a person would find it. */
+    private fun tapText(t: String) { val end = SystemClock.elapsedRealtime() + 8000
+        while (SystemClock.elapsedRealtime() < end) { ins.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(t)?.firstOrNull { it.text?.toString().equals(t, true) }?.let { var n: android.view.accessibility.AccessibilityNodeInfo? = it; while (n != null && !n.isClickable) n = n.parent; if (n != null) { n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK); ins.waitForIdleSync(); return } }; SystemClock.sleep(150) }
+        shot("stuck"); fail("no $t to press") }
 
     // ---------- RAW ----------
 

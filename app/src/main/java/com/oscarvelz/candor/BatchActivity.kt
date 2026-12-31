@@ -24,7 +24,9 @@ import kotlin.math.roundToInt
 data class BatchPlan(
     val look: Grade? = null, val strength: Int = 100, val autoLight: Boolean = false,
     val shape: Float? = null, val side: Int = 0, val cut: Int = 0,      // cut: 0 no, 1 see-through, 2 on white
-    val format: Photos.Format = Photos.Format.JPEG, val quality: Int = 95, val details: Int = Out.KEEP, val lookId: String? = null
+    val format: Photos.Format = Photos.Format.JPEG, val quality: Int = 95, val details: Int = Out.KEEP, val lookId: String? = null,
+    /** A whole copied or saved edit, laid on each photo; its subject and sky masks are found in each one. */
+    val kit: String? = null
 )
 
 object Batch {
@@ -36,7 +38,8 @@ object Batch {
         val layers = ArrayList<PLayer>()
         fun add(g: Grade, op: Int) = layers.add(PLayer(layers.size.toLong(), "", Drafts.BLANK, Drafts.BLANK, null, b.width / 2f, b.height / 2f, 1f, 0f, opacity = op, kind = Kind.ADJUST, grade = g, lw = b.width, lh = b.height))
         if (p.autoLight) { val t = Mips.fit(b, 300); val px = IntArray(t.width * t.height); t.getPixels(px, 0, t.width, 0, 0, t.width, t.height); add(Auto.of(px), 255) }
-        p.look?.let { if (p.strength > 0) add(it, p.strength * 255 / 100) }
+        if (p.kit != null) { if (p.strength > 0) layers.addAll(Kits.lay(ctx, org.json.JSONArray(p.kit), b, null).layers.onEach { it.opacity = it.opacity * p.strength / 100 }) }
+        else p.look?.let { if (p.strength > 0) add(it, p.strength * 255 / 100) }
         if (p.cut > 0) {
             val m = if (Pack.has(ctx, Pack.ISNET)) Ai.cutoutGeneral(ctx, b) else Imaging.autoCutMask(b, 26)
             b = Imaging.applyAlphaMask(b, m)
@@ -131,13 +134,13 @@ class BatchActivity : Desk() {
                 pickRow(listOf(false to "As it is", true to "Auto for each photo"), u.autoLight) { change(u.copy(autoLight = it)) }
                 section("Look")
                 val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                val tiles = ArrayList<Pair<Tile, Grade?>>()
-                for (l in listOf(null) + Recipes.all(this)) { val t = Tile(this, l?.id ?: "none", l?.name ?: "None", dp(70), dp(70)).apply { chosen = u.lookId == l?.id
-                    layoutParams = LinearLayout.LayoutParams(dp(70), ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }; setOnClickListener { change(u.copy(look = l?.grade, lookId = l?.id)) } }; r.addView(t); tiles.add(t to l?.grade) }
+                val tiles = ArrayList<Pair<Tile, com.oscarvelz.candor.engine.Look?>>(); val copied = Kits.copied(this)?.let { com.oscarvelz.candor.engine.Look("copied", "Copied settings", "Mine", Grade(), it.toString()) }
+                for (l in listOfNotNull(null, copied).let { listOf<com.oscarvelz.candor.engine.Look?>(null) + it } + Recipes.all(this)) { val t = Tile(this, l?.id ?: "none", l?.name ?: "None", dp(70), dp(70)).apply { chosen = u.lookId == l?.id
+                    layoutParams = LinearLayout.LayoutParams(dp(70), ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }; setOnClickListener { change(u.copy(look = l?.grade, lookId = l?.id, kit = l?.kit)) } }; r.addView(t); tiles.add(t to l) }
                 val st = strip(r); st.setOnScrollChangeListener { _, x, _, _, _ -> lookScroll = x }; put(st, 8); st.post { st.scrollTo(lookScroll, 0) }
                 if (u.look != null) slide("Strength", 0, 100, u.strength, 100, onDone = { redraw() }) { set(use.copy(strength = it)) }
                 val first = o?.small ?: items.firstOrNull { it.on }?.small ?: return
-                quietly { val b = Mips.fit(first, 150); for ((t, g) in tiles) { val p = if (g == null) b else Develops.whole(b, g); runOnUiThread { t.picture = p } } }
+                quietly { val b = Mips.fit(first, 150); for ((t, g) in tiles) { val p = if (g == null) b else if (g.kit != null) Compositor.full(Scene(b, Kits.lay(this, org.json.JSONArray(g.kit), b, null, find = false).layers)) else Develops.whole(b, g.grade); runOnUiThread { t.picture = p } } }
             }
             "frame" -> {
                 section("Shape")

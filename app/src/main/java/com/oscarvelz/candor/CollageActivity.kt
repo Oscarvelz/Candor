@@ -230,7 +230,7 @@ class CollageActivity : Desk() {
         section("Look")
         val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val tiles = ArrayList<Pair<Tile, String?>>()
-        for (l in listOf(null) + Recipes.all(this)) { val t = Tile(this, l?.id ?: "none", l?.name ?: "Original", dp(70), dp(70)).apply { chosen = sp.look == l?.id
+        for (l in listOf(null) + Recipes.all(this).filter { it.kit == null }) { val t = Tile(this, l?.id ?: "none", l?.name ?: "Original", dp(70), dp(70)).apply { chosen = sp.look == l?.id
             layoutParams = LinearLayout.LayoutParams(dp(70), ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }; setOnClickListener { edit { it.copy(look = l?.id) }; showPanel() } }; r.addView(t); tiles.add(t to l?.id) }
         val st = strip(r); st.setOnScrollChangeListener { _, x, _, _, _ -> lookScroll = x }; put(st, 8); st.post { st.scrollTo(lookScroll, 0) }
         row(btn("This look on every photo") { change { x -> x.copy(spots = x.spots.map { it.copy(look = sp.look) }) } })

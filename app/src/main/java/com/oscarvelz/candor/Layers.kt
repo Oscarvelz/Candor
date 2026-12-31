@@ -66,12 +66,14 @@ class PLayer(
     /** Which part of the picture an adjustment or a fill touches, or null for all of it. */
     var mask: com.oscarvelz.candor.engine.MaskSet? = null,
     /** Layers with the same number here move, turn and grow together; 0 stands alone. */
-    var group: Long = 0L
+    var group: Long = 0L,
+    /** The opacity that counts as full strength for a look saved with one of its own. */
+    var full: Int = 255
 ) {
     /** The same layer for the history or the render thread: numbers copied, pixels shared. */
     fun snap(shareCache: Boolean = true): PLayer = PLayer(id, name, bitmap, srcBitmap, alphaMask, cx, cy, scale, rotation,
         opacity, visible, flipH, feather, shadow, bright, contrast, sat, kind, mode, clip, locked, grade?.copy(), lookId,
-        fill, shadowBlur, shadowDist, outline, outlineColor, lw, lh, if (shareCache) cache else LayerCache(), mask, group)
+        fill, shadowBlur, shadowDist, outline, outlineColor, lw, lh, if (shareCache) cache else LayerCache(), mask, group, full)
 
     fun twin(): PLayer = PLayer(System.nanoTime(), "$name copy", bitmap, srcBitmap, alphaMask, cx, cy, scale, rotation,
         opacity, visible, flipH, feather, shadow, bright, contrast, sat, kind, mode, clip, false, grade?.copy(), lookId,

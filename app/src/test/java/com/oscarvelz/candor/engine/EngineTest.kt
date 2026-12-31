@@ -3,6 +3,8 @@ package com.oscarvelz.candor.engine
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.atan2
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -400,5 +402,25 @@ class EngineTest {
         for (s in Placing.Side.values()) { val g = after(Placing.align(f, all, s)); val v = g.map { when (s) { Placing.Side.LEFT -> it.l; Placing.Side.MIDDLE -> it.cx; Placing.Side.RIGHT -> it.r; Placing.Side.TOP -> it.t; Placing.Side.CENTER -> it.cy; Placing.Side.BOTTOM -> it.b } }; assertEquals(v[0], v[1], 1e-2f); assertEquals(v[1], v[2], 1e-2f) }
         val h = after(Placing.spread(f, true)); assertEquals(h[1].l - h[0].r, h[2].l - h[1].r, 1e-2f); assertEquals(f[0].l, h[0].l, 1e-3f); assertEquals(f[2].r, h[2].r, 1e-2f)
         assertEquals(-3f to 100f, Placing.catch(floatArrayOf(103f, 150f, 210f), floatArrayOf(0f, 100f, 204f), 7f)); assertNull(Placing.catch(floatArrayOf(50f), floatArrayOf(100f), 7f))
+    }
+
+    private fun one(g: Grade, r: Int, gg: Int, b: Int): IntArray { val o = floatArrayOf(r / 255f, gg / 255f, b / 255f); Lut.Eval(g).run(o, FloatArray(3)); return IntArray(3) { (o[it] * 255 + .5f).toInt() } }
+
+    @Test fun deeperColor() {
+        // A picked red moves; gray, blue and even orange nearby stay close to where they were.
+        val o = FloatArray(3); Guide.lab(200 / 255f, 40 / 255f, 40 / 255f, o); val red = Grade.Spot(o[0], hypot(o[1], o[2]), ((Math.toDegrees(atan2(o[2], o[1]).toDouble()) + 360) % 360).toFloat(), 20f, hue = 60f)
+        val g = Grade().apply { spots = listOf(red) }; val a = one(g, 200, 40, 40); println("picked red 200,40,40 becomes ${a.toList()}, a neighbor orange 210,130,50 becomes ${one(g, 210, 130, 50).toList()}")
+        assertTrue(a[1] > 60); for (c in listOf(intArrayOf(128, 128, 128), intArrayOf(40, 60, 200), intArrayOf(210, 130, 50))) { val x = one(g, c[0], c[1], c[2]); for (k in 0..2) assertTrue("${c.toList()} to ${x.toList()}", abs(x[k] - c[k]) <= 1) }
+        val m = one(Grade.of(P.MONO to 100), 200, 90, 30); assertTrue(m.max() - m.min() <= 1)
+        // Light of the shadows alone.
+        val sh = Grade.of(P.SH_LUM to 60); val d = one(sh, 50, 50, 50)[0] - 50; val l = one(sh, 215, 215, 215)[0] - 215; println("shadow light 60: gray 50 by $d, gray 215 by $l"); assertTrue(d > 8 && l <= 2); for (k in listOf(0, 255)) assertEquals(k, one(Grade.of(P.ALL_LUM to 100), k, k, k)[0])
+        var last = -1; for (k in 0..255) { val v = one(Grade.of(P.SH_LUM to 100, P.HI_LUM to -100, P.BLENDING to 0), k, k, k)[0]; assertTrue("light turns back at $k", v >= last - 1); last = v }
+    }
+
+    @Test fun aLookTakesOnlyWhatWasChosen() {
+        val g = Grade.of(P.EXPOSURE to 20, P.TEMP to 10, P.GRAIN to 30, P.GRAIN_SIZE to 70, P.SH_SAT to 20).apply { mix[3] = 40f; spots = listOf(Grade.Spot(.5f, .1f, 20f, sat = 30f)) }
+        assertEquals(setOf(Share.LIGHT, Share.COLOR, Share.MIXER, Share.GRADING, Share.EFFECTS), g.used())
+        val e = g.only(setOf(Share.EFFECTS, Share.MIXER)); assertEquals(30f, e[P.GRAIN], 0f); assertEquals(70f, e[P.GRAIN_SIZE], 0f); assertEquals(0f, e[P.EXPOSURE], 0f); assertEquals(1, e.spots.size); assertEquals(40f, e.mix[3], 0f); assertEquals(g, g.only(Share.values().toSet()))
+        assertTrue(Grade.of(P.GRAIN_SIZE to 80, P.VIG_MID to 10, P.BLENDING to 90).isNeutral); assertEquals(70f, g.scaled(.5f)[P.GRAIN_SIZE], 0f)
     }
 }
