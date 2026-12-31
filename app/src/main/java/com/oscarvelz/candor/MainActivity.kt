@@ -38,7 +38,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val pickMany = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
+    private val pickBatch = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(BatchActivity.MAX)) { uris ->
+        if (uris.isNotEmpty()) startActivity(Intent(this, BatchActivity::class.java).apply {
+            putExtra(BatchActivity.EXTRA_URIS, uris.map { it.toString() }.toTypedArray())
+        })
+    }
+
+    private val pickMany = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(CollageActivity.MAX)) { uris ->
         if (uris.size >= 2) {
             startActivity(Intent(this, CollageActivity::class.java).apply {
                 putExtra(CollageActivity.EXTRA_URIS, uris.map { it.toString() }.toTypedArray())
@@ -91,14 +97,16 @@ class MainActivity : ComponentActivity() {
 
         col.addView(sectionLabel("JOBS"))
         val jobs = listOf(
+            Job("Looks", "Film, cinema, portrait, mono", "looks", R.drawable.ic_tool_filter),
+            Job("Adjust", "Light, curves, color mixer", "adjust", R.drawable.ic_tool_adjust),
+            Job("Layers", "Blend, mask, build", "layers", R.drawable.ic_tool_layers),
+            Job("Batch", "One edit, many photos", "batch", R.drawable.ic_tool_batch),
+            Job("Collage", "Up to twelve photos", "collage", R.drawable.ic_tool_collage),
             Job("Remove", "People, objects, marks", "remove", R.drawable.ic_tool_remove),
             Job("Cutout", "Take the background away", "cutout", R.drawable.ic_tool_cutout),
-            Job("Tap select", "Touch what you mean", "tap", R.drawable.ic_tool_tap),
+            Job("Select", "Touch what you mean", "tap", R.drawable.ic_tool_tap),
             Job("Portrait blur", "Background melts away", "blur", R.drawable.ic_tool_blur),
-            Job("Layers", "Build with photos", "layers", R.drawable.ic_tool_layers),
-            Job("Enhance", "Light, colour, sharpness", "adjust", R.drawable.ic_tool_adjust),
-            Job("Filters", "Six house looks", "filter", R.drawable.ic_tool_filter),
-            Job("Collage", "Two to four photos", "collage", R.drawable.ic_tool_collage)
+            Job("Enlarge", "Two or four times the size", "enlarge", R.drawable.ic_tool_enlarge)
         )
         // A true two-column grid: the gap belongs to the left cell only,
         // so every row lines up whatever the job order is.
@@ -188,7 +196,7 @@ class MainActivity : ComponentActivity() {
         })
         packStatus = TextView(this).apply {
             text = when {
-                ready == total -> "Cutout, Remove, tap select, upscale and portrait blur run with real models, on this phone. Delete the pack any time; the classical tools keep working."
+                ready == total -> "Cutout, Remove, Select, Enlarge and Portrait blur run with real models, on this phone. Delete the pack any time; the classical tools keep working."
                 ready == 0 -> "129 MB from this app's own GitHub, each file checked by its fingerprint before use. The pack lives apart from the app and can be deleted."
                 else -> "Some models are missing or damaged. Download again to repair; only the missing files are fetched."
             }
@@ -287,7 +295,9 @@ class MainActivity : ComponentActivity() {
             addView(TextView(this@MainActivity).apply { text = job.title; tCardTitle(); layoutParams = full(14) })
             addView(TextView(this@MainActivity).apply { text = job.sub; tSecondary(); textSize = 12.5f; layoutParams = full(2) })
             setOnClickListener {
-                if (job.tool == "collage") {
+                if (job.tool == "batch") {
+                    pickBatch.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                } else if (job.tool == "collage") {
                     pickMany.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 } else {
                     pendingTool = job.tool
@@ -331,7 +341,8 @@ class MainActivity : ComponentActivity() {
                 padAll(4, 7, 4, 9)
             })
             card.setOnClickListener {
-                startActivity(Intent(this, EditorActivity::class.java).apply {
+                if (d.isCollage) startActivity(Intent(this, CollageActivity::class.java).putExtra(CollageActivity.EXTRA_DRAFT, d.id))
+                else startActivity(Intent(this, EditorActivity::class.java).apply {
                     putExtra(EditorActivity.EXTRA_DRAFT, d.id)
                     putExtra(EditorActivity.EXTRA_TOOL, "view")
                 })
