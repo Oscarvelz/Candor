@@ -48,12 +48,6 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
-      - name: The published models, checked
-        run: |
-          mkdir -p models && cd models
-          for f in SHA256SUMS isnet.onnx modnet.onnx migan.onnx slimsam_encoder.onnx slimsam_decoder.onnx realesr.onnx yunet.onnx depth.onnx; do
-            curl -sfLO "https://github.com/${{ github.repository }}/releases/download/models-v1/$f"; done
-          sha256sum -c SHA256SUMS
       - name: The version people have today
         run: curl -sfL -o old.apk "https://github.com/${{ github.repository }}/releases/download/android-13/Candor-1.4.0.apk"
       - name: Build for the emulator

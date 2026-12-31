@@ -218,13 +218,20 @@ class DeviceTest {
 
     // ---------- the AI tools, with the published models ----------
 
-    private fun models(): Boolean {
-        val src = File("/data/local/tmp/models"); for (f in Pack.FILES + Pack.BEST) if (!Pack.has(app, f.file)) { val s = File(src, f.file); if (s.canRead()) s.copyTo(Pack.file(app, f.file), true) }
-        return Pack.allReady(app) && Pack.allReady(app, Pack.BEST)
+    private fun models(): Boolean = Pack.allReady(app) && Pack.allReady(app, Pack.BEST)
+
+    /** The engines come in as they do for anyone: from the app's own address, one of them cut halfway and picked up again. */
+    @Test fun d0_downloadTheEngines() {
+        Pack.deleteAll(app); val lama = Pack.FILES.first { it.file == Pack.LAMA }; val one = listOf(lama)
+        try { Pack.download(app, one) { _, _, _, f -> if (f > 0.7f) throw IllegalStateException("cut on purpose") }; fail("the cut did not happen") } catch (e: IllegalStateException) { assertEquals("cut on purpose", e.message) }
+        val kept = File(Pack.dir(app), lama.file + ".part").length(); say("download cut on purpose with ${kept / 1_000_000} of ${lama.bytes / 1_000_000} MB here"); assertTrue(kept > lama.bytes * 0.69)
+        var first = -1f; assertTrue(Pack.download(app, one) { _, _, _, f -> if (first < 0) first = f }); say("went on from ${(first * 100).toInt()} percent"); assertTrue(first > 0.69f)
+        for ((n, s) in listOf("everyday" to Pack.FILES, "best" to Pack.BEST)) { val a = SystemClock.elapsedRealtime(); assertTrue(Pack.download(app, s) { _, _, _, _ -> }); say("$n set, ${Pack.megabytes(s)} MB, all fingerprints right, ${(SystemClock.elapsedRealtime() - a) / 1000} s") }
+        for (f in Pack.FILES + Pack.BEST) assertEquals(f.sha256, Pack.sha256(Pack.file(app, f.file)))
     }
 
     @Test fun d1_aiTools() {
-        assumeTrue("models were not pushed", models())
+        assertTrue("the engines did not come in", models())
         val cat = asset("chelsea.png"); val flower = asset("flower.jpg"); val china = asset("china.jpg")
         var most = 0
         fun t(n: String, f: () -> Unit) { val a = SystemClock.elapsedRealtime(); f(); val ms = SystemClock.elapsedRealtime() - a; val mi = Debug.MemoryInfo(); Debug.getMemoryInfo(mi); most = max(most, mi.totalPss + mi.totalSwappablePss); say("AI $n: $ms ms, the app holds ${mi.totalPss / 1000} MB after it") }
@@ -292,7 +299,9 @@ class DeviceTest {
     private fun editor(img: String, tool: String): EditorActivity { val a = open(EditorActivity::class.java) { putExtra(EditorActivity.EXTRA_URI, assetUri(img)); putExtra(EditorActivity.EXTRA_TOOL, tool) }; settle(a); return a }
     private fun settle(a: EditorActivity) { until("the editor") { a.view.image != null && a.view.isSettled }; SystemClock.sleep(250); until("the editor") { a.view.isSettled } }
 
-    @Test fun e1_home() { models(); val a = open(MainActivity::class.java) {}; shot("01-home"); ui { a.finish() } }
+    @Test fun e1_home() { models(); val a = open(MainActivity::class.java) {}; shot("01-home"); ui { a.finish() }
+        // The same screen before the best-quality set is there.
+        val f = Pack.file(app, Pack.BIREF); val away = File(app.cacheDir, "away"); if (f.renameTo(away)) { val b = open(MainActivity::class.java) {}; shot("01-home-everyday"); ui { b.finish() }; away.renameTo(f) } }
 
     @Test fun e2_looksAndAdjust() {
         val a = editor("china.jpg", "looks"); SystemClock.sleep(5000); shot("02-looks")

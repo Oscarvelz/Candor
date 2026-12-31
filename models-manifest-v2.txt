@@ -1,4 +1,4 @@
-Candor AI models, version 2 (release tag: models-v2)
+Candor AI models, version 2 (branch: engines-v2)
 The app downloads these files when asked, and checks each SHA-256 before use.
 Photos never leave the phone; only models come in.
 

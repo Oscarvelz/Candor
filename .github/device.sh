@@ -1,9 +1,6 @@
 #!/bin/bash
-# Runs inside the emulator step: install, push the models, run every device test, pull what they made.
+# Runs inside the emulator step: install, run every device test, pull what they made.
 mkdir -p out
-adb shell mkdir -p /data/local/tmp/models
-adb push models/. /data/local/tmp/models/ > /dev/null
-adb shell chmod -R a+rX /data/local/tmp/models
 # The version people have today goes in first, so the new one has to install over it.
 if [ -f old.apk ]; then adb install old.apk > out/update.txt 2>&1; adb shell dumpsys package com.oscarvelz.candor | grep -E "firstInstallTime|versionName" >> out/update.txt; fi
 adb install -r -g app/build/outputs/apk/debug/app-debug.apk | tee -a out/update.txt

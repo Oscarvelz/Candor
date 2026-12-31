@@ -191,7 +191,7 @@ class MainActivity : ComponentActivity() {
             text = when {
                 ready == total -> if (more) "The full pack is on this phone" else "The pack is on this phone"
                 ready == 0 -> "AI models, downloaded once"
-                else -> "Pack incomplete: $ready of $total models"
+                else -> "New engines for the pack"
             }
             tCardTitle()
         })
@@ -199,8 +199,8 @@ class MainActivity : ComponentActivity() {
             text = when {
                 ready == total && more -> "Cutout, Noise and Enlarge use their strongest engines. Each of them also has a Quick choice."
                 ready == total -> "Select, Cutout, Remove, Blur, Noise and Enlarge run on this phone. Best quality adds slower, stronger engines for Cutout, Noise and Enlarge."
-                ready == 0 -> "${Pack.megabytes(Pack.FILES)} MB from this app's own GitHub, each file checked by its fingerprint before use. The pack lives apart from the app and can be deleted."
-                else -> "Some models are missing or damaged. Download again to repair; only the missing files are fetched."
+                ready == 0 -> "${Pack.missing(this@MainActivity, Pack.FILES)} MB from this app's own GitHub, each file checked by its fingerprint before use. The pack lives apart from the app and can be deleted."
+                else -> "$ready of $total engines are here. Only what is missing is fetched, ${Pack.missing(this@MainActivity, Pack.FILES)} MB; until then the tools without their engine stay closed."
             }
             tSecondary()
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) }
@@ -218,7 +218,7 @@ class MainActivity : ComponentActivity() {
         }
         if (ready < total) {
             row.addView(TextView(this).apply {
-                text = if (ready == 0) "Download the pack" else "Repair the pack"
+                text = if (ready == 0) "Download the pack" else "Download what is missing"
                 styleGoldButton(); textSize = 14f
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
                 setOnClickListener { downloadPack(Pack.FILES) }
@@ -226,7 +226,7 @@ class MainActivity : ComponentActivity() {
         }
         if (ready == total && !more) {
             row.addView(TextView(this).apply {
-                text = "Add best quality, ${Pack.megabytes(Pack.BEST)} MB"
+                text = "Add best quality, ${Pack.missing(this@MainActivity, Pack.BEST)} MB"
                 styleGoldButton(); textSize = 14f
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.7f).apply { rightMargin = dp(8) }
                 setOnClickListener { downloadPack(Pack.BEST) }
