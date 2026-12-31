@@ -1,0 +1,9 @@
+Performing Streamed Install
+Success
+    versionName=1.4.0
+      firstInstallTime=2026-12-31 21:08:01
+Performing Streamed Install
+Success
+    versionName=1.4.0
+    lastUpdateTime=2026-12-31 21:08:06
+      firstInstallTime=2026-12-31 21:08:01

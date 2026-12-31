@@ -1,0 +1,150 @@
+12-31 21:08:09.386 D/AndroidRuntime( 4538): >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-31 21:08:09.390 I/AndroidRuntime( 4538): Using default boot image
+12-31 21:08:09.390 I/AndroidRuntime( 4538): Leaving lock profiling enabled
+12-31 21:08:09.696 D/AndroidRuntime( 4538): Calling main entry com.android.commands.am.Am
+12-31 21:08:09.755 D/AndroidRuntime(  914): Shutting down VM
+12-31 21:08:09.755 E/AndroidRuntime(  914): FATAL EXCEPTION: main
+12-31 21:08:09.755 E/AndroidRuntime(  914): Process: com.android.systemui, PID: 914
+12-31 21:08:09.755 E/AndroidRuntime(  914): java.lang.RuntimeException: Error receiving broadcast Intent { act=android.intent.action.PACKAGE_CHANGED dat=package: flg=0x5000010 (has extras) } in com.android.systemui.recents.OverviewProxyService$2@fa7033a
+12-31 21:08:09.755 E/AndroidRuntime(  914): 	at android.app.LoadedApk$ReceiverDispatcher$Args.lambda$getRunnable$0(LoadedApk.java:1810)
+12-31 21:08:09.755 E/AndroidRuntime(  914): 	at android.app.LoadedApk$ReceiverDispatcher$Args.$r8$lambda$gDuJqgxY6Zb-ifyeubKeivTLAwk(Unknown Source:0)
+12-31 21:08:09.755 E/AndroidRuntime(  914): 	at android.app.LoadedApk$ReceiverDispatcher$Args$$ExternalSyntheticLambda0.run(Unknown Source:2)
+12-31 21:08:09.755 E/AndroidRuntime(  914): 	at android.os.Handler.handleCallback(Handler.java:958)
+12-31 21:08:09.755 E/AndroidRuntime(  914): 	at android.os.Handler.dispatchMessage(Handler.java:99)
+12-31 21:08:09.755 E/AndroidRuntime(  914): 	at android.os.Looper.loopOnce(Looper.java:205)
+12-31 21:08:09.755 E/AndroidRuntime(  914): 	at android.os.Looper.loop(Looper.java:294)
+12-31 21:08:09.755 E/AndroidRuntime(  914): 	at android.app.ActivityThread.main(ActivityThread.java:8177)
+12-31 21:08:09.755 E/AndroidRuntime(  914): 	at java.lang.reflect.Method.invoke(Native Method)
+12-31 21:08:09.755 E/AndroidRuntime(  914): 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:552)
+12-31 21:08:09.755 E/AndroidRuntime(  914): 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:971)
+12-31 21:08:09.755 E/AndroidRuntime(  914): Caused by: java.lang.NullPointerException: Attempt to read from field 'android.content.pm.ServiceInfo android.content.pm.ResolveInfo.serviceInfo' on a null object reference in method 'void com.android.systemui.recents.OverviewProxyService$2.onReceive(android.content.Context, android.content.Intent)'
+12-31 21:08:09.755 E/AndroidRuntime(  914): 	at com.android.systemui.recents.OverviewProxyService$2.onReceive(go/retraceme 19693c2b0a8439b7183751b64d60893829dbf56dc1e08e0669fc0cfc55754948:44)
+12-31 21:08:09.755 E/AndroidRuntime(  914): 	at android.app.LoadedApk$ReceiverDispatcher$Args.lambda$getRunnable$0(LoadedApk.java:1802)
+12-31 21:08:09.755 E/AndroidRuntime(  914): 	... 10 more
+12-31 21:08:12.299 I/CANDOR  ( 4571): export vs screen, 5 layers: 0 of 273280 pixels differ by more than 1, worst 0
+12-31 21:08:13.943 I/CANDOR  ( 4571): strips vs one piece at 1100x1500: 107 of 1650000 pixels differ, worst 1
+12-31 21:08:15.116 I/CANDOR  ( 4571): masks: 0 pixels changed outside a radial one, 0 bright pixels touched by a mask for darks, 60831 pixels in it whatever is edited below
+12-31 21:08:19.583 I/CANDOR  ( 4571): a mask of two pieces on 12 MP, full size: 3768 ms
+12-31 21:08:22.062 I/CANDOR  ( 4571): draft saved and opened again: worst pixel difference 0
+12-31 21:08:22.163 I/CANDOR  ( 4571): saving an unchanged draft again: 100 ms
+12-31 21:08:22.342 I/CANDOR  ( 4571): undo, redo and jumps over 11 steps: every pixel equal, 7 steps had gone to disk
+12-31 21:08:26.961 I/CANDOR  ( 4571): 10 rounds of opening, 80 slider moves, 10 crops and saving the draft: 0 of 2340000 pixels differ from editing once; 80 steps kept; draft folder 1385 KB for a 1309 KB photo
+12-31 21:08:28.489 I/CANDOR  ( 4571): the same photo saved as JPEG 95 and opened again, average error in levels after rounds 1: 1.37, 5: 2.87, 10: 4.15
+12-31 21:08:29.543 I/CANDOR  ( 4571): history and versions after closing the app: 3 of 3 steps and the version look the same
+12-31 21:08:29.767 I/CANDOR  ( 4571): tools inside a crop: exact for the 8 straight ways, at an angle only 5290 of 540000 pixels of the full photo are touched
+12-31 21:08:29.770 I/CANDOR  ( 4571): machine: sdk_gphone64_x86_64, Android 14, x86_64, 4 cores, optimized build
+12-31 21:08:36.402 I/CANDOR  ( 4571): 12 MP, light + colour + sharpen, full size: 1.4.0 703 ms, now 1208 ms
+12-31 21:08:39.394 I/CANDOR  ( 4571): 12 MP, colour only: 1.4.0 matrix 139 ms, now 3D table 660 ms
+12-31 21:08:39.677 I/lowmemorykiller(  153): lmkd data connection established
+12-31 21:08:39.709 I/lowmemorykiller(  153): Using psi monitors for memory pressure detection
+12-31 21:08:39.709 I/lowmemorykiller(  153): Properties reinitilized
+12-31 21:08:39.710 I/lowmemorykiller( 5726): lmkd updated properties successfully
+12-31 21:08:39.710 I/lowmemorykiller(  153): lmkd data connection dropped
+12-31 21:08:39.710 I/lowmemorykiller(  153): closing lmkd data connection
+12-31 21:08:42.177 I/CANDOR  ( 4571): 12 MP, a full film look (table, local light, halation, grain): 763 ms
+12-31 21:08:43.405 I/CANDOR  ( 4571):    the same on one core: 1226 ms
+12-31 21:08:44.124 I/CANDOR  ( 4571): one screen frame 1080x810 while a slider moves, film look: 86 ms
+12-31 21:08:46.007 I/CANDOR  ( 4571): one screen frame, five layers, dragging a photo: 209 ms
+12-31 21:08:49.920 I/CANDOR  ( 4571): full-size export of the five layers, 12 MP: 1915 ms
+12-31 21:08:50.841 I/CANDOR  ( 4571):    the live frame while dragging at 55% size: film look 23 ms, five layers 93 ms
+12-31 21:08:51.491 I/CANDOR  ( 4571):    the live frame while dragging at 36% size: film look 29 ms, five layers 65 ms
+12-31 21:09:09.212 I/CANDOR  ( 4571): one undo step on 12 MP: 1.4.0 5651 ms (copy + PNG, one photo, no layers), now 0.152 ms
+12-31 21:09:11.709 I/CANDOR  ( 4571): remove a 180 px mark from 12 MP, no model: 1.4.0 614 ms, now 780 ms
+12-31 21:09:18.949 I/CANDOR  ( 4571): warm again: light + colour + sharpen 1.4.0 457 ms, now 460 ms; film look 400 ms, on one core 744 ms
+12-31 21:09:18.950 I/CANDOR  ( 4571): memory after the bench: java 66 MB, native 122 MB
+12-31 21:09:27.450 I/CANDOR  ( 4571): download cut on purpose with 74 of 105 MB here
+12-31 21:09:29.874 I/CANDOR  ( 4571): went on from 70 percent
+12-31 21:09:49.324 I/CANDOR  ( 4571): everyday set, 353 MB, all fingerprints right, 19 s
+12-31 21:10:01.673 I/CANDOR  ( 4571): best set, 168 MB, all fingerprints right, 12 s
+12-31 21:10:06.417 I/CANDOR  ( 4571): AI subject cutout, quick: 3450 ms, the app holds 163 MB after it
+12-31 21:10:06.417 I/CANDOR  ( 4571):    this phone can run the best cutout: true
+12-31 21:10:20.071 I/CANDOR  ( 4571): AI subject cutout, best: 13639 ms, the app holds 168 MB after it
+12-31 21:10:32.811 I/CANDOR  ( 4571): AI subject cutout, best, flower: 12725 ms, the app holds 113 MB after it
+12-31 21:10:33.539 I/CANDOR  ( 4571): AI person cutout model runs: 711 ms, the app holds 139 MB after it
+12-31 21:10:38.539 I/CANDOR  ( 4571):    pixels away from the paint left exactly as they were: 263833 of 263833
+12-31 21:10:38.558 I/CANDOR  ( 4571): AI remove: 5000 ms, the app holds 305 MB after it
+12-31 21:10:47.188 I/CANDOR  ( 4571): AI select, first tap: 8614 ms, the app holds 142 MB after it
+12-31 21:10:49.930 I/CANDOR  ( 4571):    sky at the top corners 255 and 255, on the roof 0, on the bush 0, on the lake 0
+12-31 21:10:49.946 I/CANDOR  ( 4571): AI find the sky: 2741 ms, the app holds 142 MB after it
+12-31 21:10:51.617 I/CANDOR  ( 4571):    sky found in the flower photo: 0 points
+12-31 21:10:51.636 I/CANDOR  ( 4571): AI no sky behind a flower: 1671 ms, the app holds 240 MB after it
+12-31 21:10:52.220 I/CANDOR  ( 4571): AI select, second tap takes a part away: 554 ms, the app holds 177 MB after it
+12-31 21:10:54.187 I/CANDOR  ( 4571):    focus found at 0.95, faces 0, flower 0.96, leaves behind 0.04
+12-31 21:10:54.239 I/CANDOR  ( 4571): AI depth and lens blur: 2003 ms, the app holds 216 MB after it
+12-31 21:10:55.537 I/CANDOR  ( 4571): AI depth and lens blur, cat: 1281 ms, the app holds 222 MB after it
+12-31 21:10:55.794 I/CANDOR  ( 4571):    noise: 21.8 dB before
+12-31 21:10:58.637 I/CANDOR  ( 4571):    23.6 dB after
+12-31 21:10:58.780 I/CANDOR  ( 4571): AI clean noise, quick: 2970 ms, the app holds 139 MB after it
+12-31 21:11:19.344 I/CANDOR  ( 4571):    29.0 dB after
+12-31 21:11:19.489 I/CANDOR  ( 4571): AI clean noise, best: 20694 ms, the app holds 169 MB after it
+12-31 21:11:36.817 I/CANDOR  ( 4571):    overlap with the true disc: 0.987
+12-31 21:11:36.834 I/CANDOR  ( 4571): AI select a small thing: 17313 ms, the app holds 163 MB after it
+12-31 21:11:40.192 I/CANDOR  ( 4571): AI enlarge 2x from 224x150, quick: 3343 ms, the app holds 153 MB after it
+12-31 21:11:49.832 I/CANDOR  ( 4571): AI enlarge 2x from 224x150, best: 9623 ms, the app holds 191 MB after it
+12-31 21:11:53.350 I/CANDOR  ( 4571): AI enlarge 4x from 224x150, quick: 3504 ms, the app holds 135 MB after it
+12-31 21:12:03.235 I/CANDOR  ( 4571): AI enlarge 4x from 224x150, best: 9867 ms, the app holds 185 MB after it
+12-31 21:12:24.454 I/lowmemorykiller(  153): lmkd data connection established
+12-31 21:12:24.493 I/lowmemorykiller(  153): Using psi monitors for memory pressure detection
+12-31 21:12:24.493 I/lowmemorykiller(  153): Properties reinitilized
+12-31 21:12:24.494 I/lowmemorykiller( 6588): lmkd updated properties successfully
+12-31 21:12:24.494 I/lowmemorykiller(  153): lmkd data connection dropped
+12-31 21:12:24.494 I/lowmemorykiller(  153): closing lmkd data connection
+12-31 21:12:26.130 I/CANDOR  ( 4571): pinch zoom reached 3.7x
+12-31 21:12:26.131 I/CANDOR  ( 4571): controls on Looks: 24; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Whole picture|Teal and gold|Color|Curves|Mixer|Grading|Detail|Effects|Vignette 0|Grain 0|Fade 0|Glow 0]
+12-31 21:12:26.169 I/CANDOR  ( 4571): controls on Adjust: 24; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Auto|Reset|Whole picture|Teal and gold|Color|Curves|Mixer|Grading|Detail|Effects|Vignette 0|Grain 0]
+12-31 21:12:26.778 I/CANDOR  ( 4571): controls on History: 17; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Keep this vers|Shadows|Look strength|Look: Teal and|Opened]
+12-31 21:12:28.511 I/CANDOR  ( 4571): controls on Save: 19; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Save 640 x 427|JPEG|PNG|WebP|Quality 95|Full|Other]
+12-31 21:12:29.895 I/CANDOR  ( 4571): controls on Save, more: 18; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Full|Other|None|White|Black|Add your name]
+12-31 21:12:45.265 I/CANDOR  ( 4571): controls on Crop: 25; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Remove|Cutout|Blur|Crop|Text|Move|Enhance|Reset|Free|Original|1:1|4:5|3:4|2:3|9:16|Angle 0.0°|Turn 90°|Flip|Apply crop]
+12-31 21:12:48.332 I/CANDOR  ( 4571): controls on Layers: 32; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Add a layer|Photo 1|Photo|Looks|Adjust|Mask|Layers|Remove|Cutout|Blur|Rename|Add|Blend|Erase|Style|Place|Left 48.7|Top 65.6|Width 448|Turn 6°|Left one pixel|Up one pixel|Down one pixel|Right one pixe|Turn left a li|Turn right a l]
+12-31 21:13:19.491 I/CANDOR  ( 4571): one tap, three sizes: 0.6%, 11.4%, 23.4% of the picture
+12-31 21:14:08.182 I/CANDOR  ( 4571): controls on Batch, one photo: 24; photo area 0% [Back|Save all|1|2|3|4|5|6|7|8|9|Same as all|Leave out|Done|Look|Shape|File|JPEG|PNG|WebP|Full|2048|1440|1080]
+12-31 21:14:08.226 I/CANDOR  ( 4571): controls on Batch: 22; photo area 0% [Back|Save all|1|2|3|4|5|6|7|8|9|Look|Shape|File|JPEG|PNG|WebP|Quality 95|Full|2048|1440|1080]
+12-31 21:14:09.842 I/CANDOR  ( 4571): batch: 12 of 12 photos saved in 1587 ms (640 px test photos)
+12-31 21:14:12.589 I/CANDOR  ( 4571): a 6000x3000 photo opens at 6000x3000; this machine's limit is 25 megapixels (until 1.4.0: 4096x2048)
+12-31 21:14:13.949 I/CANDOR  ( 4571): controls on Mask, new: 23; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Subject|Sky|Background|Object|Brush|Linear|Radial|Lamp|Color|Light|Distance]
+12-31 21:14:14.803 I/CANDOR  ( 4571): controls on Mask, gradient: 21; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|New|More|Area|Light|Color|Curves|Mixer|Grading|Invert]
+12-31 21:14:19.094 I/CANDOR  ( 4571): controls on Mask, light: 23; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|New|More|Area|Light|Color|Curves|Mixer|Grading|Exposure -67|Contrast 0|Highlights 0]
+12-31 21:14:21.883 I/CANDOR  ( 4571): controls on Mask, brush: 25; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|New|More|Linear|Brush|Area|Light|Color|Curves|Mixer|Grading|Paint|Erase|Brush size 28]
+12-31 21:14:23.396 I/CANDOR  ( 4571): pen: 20 px wide where it was light, 36 px where it pressed; finger 38 px; the palm changed nothing: zoom 1.0 to 1.0
+12-31 21:14:31.866 I/CANDOR  ( 4571): controls on Mask, two pieces: 26; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|New|More|Linear|Brush|Radial|Area|Light|Color|Curves|Mixer|Grading|Radial|− Color|Range 40]
+12-31 21:14:48.529 I/CANDOR  ( 4571): export JPEG, details kept: said 255353 bytes before saving, file 255817; camera T-1, place true, details written true
+12-31 21:14:48.719 I/CANDOR  ( 4571): export JPEG, details without the place: said 255353 bytes before saving, file 255703; camera T-1, place false, details written true
+12-31 21:14:48.896 I/CANDOR  ( 4571): export JPEG, details removed: said 255353 bytes before saving, file 255353; camera null, place false, details written false
+12-31 21:14:49.420 I/CANDOR  ( 4571): export PNG, details kept: said 1309680 bytes before saving, file 1310146; camera T-1, place true, details written true
+12-31 21:14:50.034 I/CANDOR  ( 4571): export PNG, details without the place: said 1309680 bytes before saving, file 1310032; camera T-1, place false, details written true
+12-31 21:14:50.562 I/CANDOR  ( 4571): export PNG, details removed: said 1309680 bytes before saving, file 1309680; camera null, place false, details written false
+12-31 21:14:50.950 I/CANDOR  ( 4571): export WebP, details kept: said 180196 bytes before saving, file 180658; camera T-1, place true, details written true
+12-31 21:14:51.262 I/CANDOR  ( 4571): export WebP, details without the place: said 180196 bytes before saving, file 180544; camera T-1, place false, details written true
+12-31 21:14:51.548 I/CANDOR  ( 4571): export WebP, details removed: said 180196 bytes before saving, file 180196; camera null, place false, details written false
+12-31 21:14:52.337 I/CANDOR  ( 4571): sizes at full size, 1000x1500: JPEG 60 155 KB, JPEG 80 244 KB, JPEG 90 493 KB, JPEG 95 696 KB, JPEG 100 1.3 MB, PNG 2.4 MB, WebP 90 353 KB
+12-31 21:14:52.662 I/CANDOR  ( 4571): JPEG 95 on one-pixel red and blue lines, average error: Android's writer 51.0 levels, Candor's 0.75
+12-31 21:14:52.680 I/CANDOR  ( 4571): JPEG 100 on one-pixel red and blue lines, average error: Android's writer 51.0 levels, Candor's 0.3333333333333333
+12-31 21:14:53.466 I/CANDOR  ( 4571): writing a 12 MP JPEG 95: 382 ms and 4211 KB with full color, Android's writer 168 ms and 3647 KB
+12-31 21:14:56.719 I/CANDOR  ( 4571): controls on Layers, place: 33; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Add a layer|Photo 3|Photo 2|Photo 1|Photo|Looks|Adjust|Mask|Layers|Remove|Cutout|Rename|Add|Blend|Erase|Style|Place|Left 50|Top 80.1|Width 120|Turn 0°|Left one pixel|Up one pixel|Down one pixel|Right one pixe|Turn left a li|Turn right a l]
+12-31 21:15:02.373 I/CANDOR  ( 4571): holding Down for a second moved the layer 11 pixels
+12-31 21:15:05.579 I/CANDOR  ( 4571): controls on Layers, three picked: 33; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Add a layer|Photo 3|Photo 2|Photo 1|Photo|Looks|Adjust|Mask|Layers|Remove|Cutout|Rename|Add|Blend|Erase|Style|Place|Left 50|Top 80.1|Width 120|Turn 0°|Left one pixel|Up one pixel|Down one pixel|Right one pixe|Turn left a li|Turn right a l]
+12-31 21:15:22.799 I/CANDOR  ( 4571): a copied edit on a photo without sky: [Sky: nothing like it in this photo, By hand: painted or picked by hand on the other photo]
+12-31 21:15:22.811 I/CANDOR  ( 4571): a hand-written XMP preset: Warm & soft, exposure 50.0, shadow hue 263.2503, left out [region curve]
+12-31 21:15:26.577 I/CANDOR  ( 4571): controls on Mixer, picked color: 30; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Auto|Reset|Light|Color|Curves|Mixer|Grading|Detail|Effects|Pick a color f|Red|Orange|Yellow|Green|Aqua|Blue|Picked hue +84|Picked strengt]
+12-31 21:15:29.554 I/CANDOR  ( 4571): controls on Grading: 25; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Color|Curves|Mixer •|Grading|Detail|Effects|Shadows|Mids|Lights|All|Shadow hue 0|Shadow strengt|Shadow light -]
+12-31 21:15:31.405 I/CANDOR  ( 4571): controls on Effects, vignette in use: 22; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Curves|Mixer •|Grading •|Detail|Effects •|Vignette -71|Midpoint 50|Feather 50|Roundness 0|Grain 0]
+12-31 21:15:46.547 I/CANDOR  ( 4571): controls on Mask, new: 23; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Subject|Sky|Background|Object|Brush|Linear|Radial|Lamp|Color|Light|Distance]
+12-31 21:15:48.545 I/CANDOR  ( 4571): AI lamp placed after 1993 ms
+12-31 21:15:48.960 I/CANDOR  ( 4571): controls on Mask, lamp: 23; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|New|More|Area|Light •|Color •|Curves|Mixer|Grading|Closer to you |How far it rea|Shadows 70]
+12-31 21:16:03.587 I/CANDOR  ( 4571): controls on Mask, distance: 25; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|New|More|Lamp|Distance|Area|Light|Color|Curves|Mixer|Grading|From 55|To 100|Softness 20]
+12-31 21:16:03.588 I/CANDOR  ( 4571):    distance: flower 0.03137255, leaves behind 0.9764706
+12-31 21:16:04.797 I/CANDOR  ( 4571): the photo area grows from 1035 to 1804 pixels high of 2400
+12-31 21:16:07.333 I/CANDOR  ( 4571): matched to another photo: 0.38717052 apart before, 0.16614026 after
+12-31 21:16:10.687 I/CANDOR  ( 4571): controls on Heal: 17; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Remove|Heal|Clone|Brush size 18|Soft edge 35]
+12-31 21:16:12.456 I/CANDOR  ( 4571): cloned pixel ffda6b11, its source ffda6b11, source at 310, 209
+12-31 21:16:17.215 I/CANDOR  ( 4571): RAW Nikon D3S, ISO 3200, 12 bit: 4284x2844 in RGBA_F16, first look 560 ms, full size 1512 ms, as shot 9600 K; native memory 151 to 260 MB, app 407 MB
+12-31 21:16:17.384 I/CANDOR  ( 4571):    against the camera's own picture: 4.7 levels apart on average
+12-31 21:16:19.480 I/CANDOR  ( 4571):    new white balance and exposure: full size 622 ms, while the finger moves 80 ms
+12-31 21:16:23.449 I/CANDOR  ( 4571): RAW Nikon D4, ISO 6400, 12 bit: 4940x3292 in RGBA_F16, first look 515 ms, full size 1960 ms, as shot 5800 K; native memory 425 to 288 MB, app 461 MB
+12-31 21:16:23.674 I/CANDOR  ( 4571):    against the camera's own picture: 9.0 levels apart on average
+12-31 21:16:26.170 I/CANDOR  ( 4571):    new white balance and exposure: full size 867 ms, while the finger moves 96 ms
+12-31 21:16:28.805 I/CANDOR  ( 4571):    shadows three stops down, lifted again: 246 green levels from the RAW depth, 234 from 8 bits
+12-31 21:16:33.921 I/CANDOR  ( 4571): controls on RAW: 27; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Auto|Reset|RAW|Light|Color|Curves|Mixer|Grading|As shot|Daylight|Cloudy|Shade|Tungsten|Warmth 5750 K|Tint +20]
+12-31 21:16:46.546 I/CANDOR  ( 4571): a RAW draft holds 17230 KB for a 17202 KB file: source, thumb.jpg, draft.json, ts.txt
+12-31 21:16:52.344 I/AndroidRuntime( 4538): VM exiting with result code 0.

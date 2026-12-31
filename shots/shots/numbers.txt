@@ -1,0 +1,114 @@
+export vs screen, 5 layers: 0 of 273280 pixels differ by more than 1, worst 0
+strips vs one piece at 1100x1500: 107 of 1650000 pixels differ, worst 1
+masks: 0 pixels changed outside a radial one, 0 bright pixels touched by a mask for darks, 60831 pixels in it whatever is edited below
+a mask of two pieces on 12 MP, full size: 3768 ms
+draft saved and opened again: worst pixel difference 0
+saving an unchanged draft again: 100 ms
+undo, redo and jumps over 11 steps: every pixel equal, 7 steps had gone to disk
+10 rounds of opening, 80 slider moves, 10 crops and saving the draft: 0 of 2340000 pixels differ from editing once; 80 steps kept; draft folder 1385 KB for a 1309 KB photo
+the same photo saved as JPEG 95 and opened again, average error in levels after rounds 1: 1.37, 5: 2.87, 10: 4.15
+history and versions after closing the app: 3 of 3 steps and the version look the same
+tools inside a crop: exact for the 8 straight ways, at an angle only 5290 of 540000 pixels of the full photo are touched
+machine: sdk_gphone64_x86_64, Android 14, x86_64, 4 cores, optimized build
+12 MP, light + colour + sharpen, full size: 1.4.0 703 ms, now 1208 ms
+12 MP, colour only: 1.4.0 matrix 139 ms, now 3D table 660 ms
+12 MP, a full film look (table, local light, halation, grain): 763 ms
+   the same on one core: 1226 ms
+one screen frame 1080x810 while a slider moves, film look: 86 ms
+one screen frame, five layers, dragging a photo: 209 ms
+full-size export of the five layers, 12 MP: 1915 ms
+   the live frame while dragging at 55% size: film look 23 ms, five layers 93 ms
+   the live frame while dragging at 36% size: film look 29 ms, five layers 65 ms
+one undo step on 12 MP: 1.4.0 5651 ms (copy + PNG, one photo, no layers), now 0.152 ms
+remove a 180 px mark from 12 MP, no model: 1.4.0 614 ms, now 780 ms
+warm again: light + colour + sharpen 1.4.0 457 ms, now 460 ms; film look 400 ms, on one core 744 ms
+memory after the bench: java 66 MB, native 122 MB
+download cut on purpose with 74 of 105 MB here
+went on from 70 percent
+everyday set, 353 MB, all fingerprints right, 19 s
+best set, 168 MB, all fingerprints right, 12 s
+AI subject cutout, quick: 3450 ms, the app holds 163 MB after it
+   this phone can run the best cutout: true
+AI subject cutout, best: 13639 ms, the app holds 168 MB after it
+AI subject cutout, best, flower: 12725 ms, the app holds 113 MB after it
+AI person cutout model runs: 711 ms, the app holds 139 MB after it
+   pixels away from the paint left exactly as they were: 263833 of 263833
+AI remove: 5000 ms, the app holds 305 MB after it
+AI select, first tap: 8614 ms, the app holds 142 MB after it
+   sky at the top corners 255 and 255, on the roof 0, on the bush 0, on the lake 0
+AI find the sky: 2741 ms, the app holds 142 MB after it
+   sky found in the flower photo: 0 points
+AI no sky behind a flower: 1671 ms, the app holds 240 MB after it
+AI select, second tap takes a part away: 554 ms, the app holds 177 MB after it
+   focus found at 0.95, faces 0, flower 0.96, leaves behind 0.04
+AI depth and lens blur: 2003 ms, the app holds 216 MB after it
+AI depth and lens blur, cat: 1281 ms, the app holds 222 MB after it
+   noise: 21.8 dB before
+   23.6 dB after
+AI clean noise, quick: 2970 ms, the app holds 139 MB after it
+   29.0 dB after
+AI clean noise, best: 20694 ms, the app holds 169 MB after it
+   overlap with the true disc: 0.987
+AI select a small thing: 17313 ms, the app holds 163 MB after it
+AI enlarge 2x from 224x150, quick: 3343 ms, the app holds 153 MB after it
+AI enlarge 2x from 224x150, best: 9623 ms, the app holds 191 MB after it
+AI enlarge 4x from 224x150, quick: 3504 ms, the app holds 135 MB after it
+AI enlarge 4x from 224x150, best: 9867 ms, the app holds 185 MB after it
+pinch zoom reached 3.7x
+controls on Looks: 24; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Whole picture|Teal and gold|Color|Curves|Mixer|Grading|Detail|Effects|Vignette 0|Grain 0|Fade 0|Glow 0]
+controls on Adjust: 24; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Auto|Reset|Whole picture|Teal and gold|Color|Curves|Mixer|Grading|Detail|Effects|Vignette 0|Grain 0]
+controls on History: 17; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Keep this vers|Shadows|Look strength|Look: Teal and|Opened]
+controls on Save: 19; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Save 640 x 427|JPEG|PNG|WebP|Quality 95|Full|Other]
+controls on Save, more: 18; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Full|Other|None|White|Black|Add your name]
+controls on Crop: 25; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Remove|Cutout|Blur|Crop|Text|Move|Enhance|Reset|Free|Original|1:1|4:5|3:4|2:3|9:16|Angle 0.0°|Turn 90°|Flip|Apply crop]
+controls on Layers: 32; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Add a layer|Photo 1|Photo|Looks|Adjust|Mask|Layers|Remove|Cutout|Blur|Rename|Add|Blend|Erase|Style|Place|Left 48.7|Top 65.6|Width 448|Turn 6°|Left one pixel|Up one pixel|Down one pixel|Right one pixe|Turn left a li|Turn right a l]
+one tap, three sizes: 0.6%, 11.4%, 23.4% of the picture
+controls on Batch, one photo: 24; photo area 0% [Back|Save all|1|2|3|4|5|6|7|8|9|Same as all|Leave out|Done|Look|Shape|File|JPEG|PNG|WebP|Full|2048|1440|1080]
+controls on Batch: 22; photo area 0% [Back|Save all|1|2|3|4|5|6|7|8|9|Look|Shape|File|JPEG|PNG|WebP|Quality 95|Full|2048|1440|1080]
+batch: 12 of 12 photos saved in 1587 ms (640 px test photos)
+a 6000x3000 photo opens at 6000x3000; this machine's limit is 25 megapixels (until 1.4.0: 4096x2048)
+controls on Mask, new: 23; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Subject|Sky|Background|Object|Brush|Linear|Radial|Lamp|Color|Light|Distance]
+controls on Mask, gradient: 21; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|New|More|Area|Light|Color|Curves|Mixer|Grading|Invert]
+controls on Mask, light: 23; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|New|More|Area|Light|Color|Curves|Mixer|Grading|Exposure -67|Contrast 0|Highlights 0]
+controls on Mask, brush: 25; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|New|More|Linear|Brush|Area|Light|Color|Curves|Mixer|Grading|Paint|Erase|Brush size 28]
+pen: 20 px wide where it was light, 36 px where it pressed; finger 38 px; the palm changed nothing: zoom 1.0 to 1.0
+controls on Mask, two pieces: 26; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|New|More|Linear|Brush|Radial|Area|Light|Color|Curves|Mixer|Grading|Radial|− Color|Range 40]
+export JPEG, details kept: said 255353 bytes before saving, file 255817; camera T-1, place true, details written true
+export JPEG, details without the place: said 255353 bytes before saving, file 255703; camera T-1, place false, details written true
+export JPEG, details removed: said 255353 bytes before saving, file 255353; camera null, place false, details written false
+export PNG, details kept: said 1309680 bytes before saving, file 1310146; camera T-1, place true, details written true
+export PNG, details without the place: said 1309680 bytes before saving, file 1310032; camera T-1, place false, details written true
+export PNG, details removed: said 1309680 bytes before saving, file 1309680; camera null, place false, details written false
+export WebP, details kept: said 180196 bytes before saving, file 180658; camera T-1, place true, details written true
+export WebP, details without the place: said 180196 bytes before saving, file 180544; camera T-1, place false, details written true
+export WebP, details removed: said 180196 bytes before saving, file 180196; camera null, place false, details written false
+sizes at full size, 1000x1500: JPEG 60 155 KB, JPEG 80 244 KB, JPEG 90 493 KB, JPEG 95 696 KB, JPEG 100 1.3 MB, PNG 2.4 MB, WebP 90 353 KB
+JPEG 95 on one-pixel red and blue lines, average error: Android's writer 51.0 levels, Candor's 0.75
+JPEG 100 on one-pixel red and blue lines, average error: Android's writer 51.0 levels, Candor's 0.3333333333333333
+writing a 12 MP JPEG 95: 382 ms and 4211 KB with full color, Android's writer 168 ms and 3647 KB
+controls on Layers, place: 33; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Add a layer|Photo 3|Photo 2|Photo 1|Photo|Looks|Adjust|Mask|Layers|Remove|Cutout|Rename|Add|Blend|Erase|Style|Place|Left 50|Top 80.1|Width 120|Turn 0°|Left one pixel|Up one pixel|Down one pixel|Right one pixe|Turn left a li|Turn right a l]
+holding Down for a second moved the layer 11 pixels
+controls on Layers, three picked: 33; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Add a layer|Photo 3|Photo 2|Photo 1|Photo|Looks|Adjust|Mask|Layers|Remove|Cutout|Rename|Add|Blend|Erase|Style|Place|Left 50|Top 80.1|Width 120|Turn 0°|Left one pixel|Up one pixel|Down one pixel|Right one pixe|Turn left a li|Turn right a l]
+a copied edit on a photo without sky: [Sky: nothing like it in this photo, By hand: painted or picked by hand on the other photo]
+a hand-written XMP preset: Warm & soft, exposure 50.0, shadow hue 263.2503, left out [region curve]
+controls on Mixer, picked color: 30; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Auto|Reset|Light|Color|Curves|Mixer|Grading|Detail|Effects|Pick a color f|Red|Orange|Yellow|Green|Aqua|Blue|Picked hue +84|Picked strengt]
+controls on Grading: 25; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Color|Curves|Mixer •|Grading|Detail|Effects|Shadows|Mids|Lights|All|Shadow hue 0|Shadow strengt|Shadow light -]
+controls on Effects, vignette in use: 22; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Curves|Mixer •|Grading •|Detail|Effects •|Vignette -71|Midpoint 50|Feather 50|Roundness 0|Grain 0]
+controls on Mask, new: 23; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Subject|Sky|Background|Object|Brush|Linear|Radial|Lamp|Color|Light|Distance]
+AI lamp placed after 1993 ms
+controls on Mask, lamp: 23; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|New|More|Area|Light •|Color •|Curves|Mixer|Grading|Closer to you |How far it rea|Shadows 70]
+controls on Mask, distance: 25; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|New|More|Lamp|Distance|Area|Light|Color|Curves|Mixer|Grading|From 55|To 100|Softness 20]
+   distance: flower 0.03137255, leaves behind 0.9764706
+the photo area grows from 1035 to 1804 pixels high of 2400
+matched to another photo: 0.38717052 apart before, 0.16614026 after
+controls on Heal: 17; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Remove|Heal|Clone|Brush size 18|Soft edge 35]
+cloned pixel ffda6b11, its source ffda6b11, source at 310, 209
+RAW Nikon D3S, ISO 3200, 12 bit: 4284x2844 in RGBA_F16, first look 560 ms, full size 1512 ms, as shot 9600 K; native memory 151 to 260 MB, app 407 MB
+   against the camera's own picture: 4.7 levels apart on average
+   new white balance and exposure: full size 622 ms, while the finger moves 80 ms
+RAW Nikon D4, ISO 6400, 12 bit: 4940x3292 in RGBA_F16, first look 515 ms, full size 1960 ms, as shot 5800 K; native memory 425 to 288 MB, app 461 MB
+   against the camera's own picture: 9.0 levels apart on average
+   new white balance and exposure: full size 867 ms, while the finger moves 96 ms
+   shadows three stops down, lifted again: 246 green levels from the RAW depth, 234 from 8 bits
+controls on RAW: 27; photo area 40% [Back|Undo|Redo|History|Hold to see th|Save|Looks|Adjust|Mask|Layers|Remove|Cutout|Auto|Reset|RAW|Light|Color|Curves|Mixer|Grading|As shot|Daylight|Cloudy|Shade|Tungsten|Warmth 5750 K|Tint +20]
+a RAW draft holds 17230 KB for a 17202 KB file: source, thumb.jpg, draft.json, ts.txt

@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.oscarvelz.candor.engine.EngineTest" tests="41" skipped="0" failures="0" errors="0" timestamp="2026-12-31T21:05:59" hostname="runnervmtxfie" time="13.469">
+  <properties/>
+  <testcase name="maskPiecesJoin" classname="com.oscarvelz.candor.engine.EngineTest" time="0.076"/>
+  <testcase name="stripsMatchTheWholePicture" classname="com.oscarvelz.candor.engine.EngineTest" time="1.068"/>
+  <testcase name="fillReplacesOnlyTheHoleAndContinuesThePattern" classname="com.oscarvelz.candor.engine.EngineTest" time="0.413"/>
+  <testcase name="toneNeverReversesOrder" classname="com.oscarvelz.candor.engine.EngineTest" time="0.055"/>
+  <testcase name="cubeFilesAreReadAndBadOnesRefused" classname="com.oscarvelz.candor.engine.EngineTest" time="0.072"/>
+  <testcase name="refineFollowsTheEdgeOfThePhoto" classname="com.oscarvelz.candor.engine.EngineTest" time="0.086"/>
+  <testcase name="focusGoesToTheDetailAndEdgesHaveNoSharpLine" classname="com.oscarvelz.candor.engine.EngineTest" time="0.048"/>
+  <testcase name="quickLabIsTrue" classname="com.oscarvelz.candor.engine.EngineTest" time="0.057"/>
+  <testcase name="straighteningAndSizingKeepDetail" classname="com.oscarvelz.candor.engine.EngineTest" time="0.264"/>
+  <testcase name="greyStaysGreyUnderEveryNeutralSlider" classname="com.oscarvelz.candor.engine.EngineTest" time="0.131"/>
+  <testcase name="everyLayoutFillsItsPage" classname="com.oscarvelz.candor.engine.EngineTest" time="0.23"/>
+  <testcase name="brushFollowsPressureAndSharesTiles" classname="com.oscarvelz.candor.engine.EngineTest" time="0.348"/>
+  <testcase name="dividersMoveAndStop" classname="com.oscarvelz.candor.engine.EngineTest" time="0.002"/>
+  <testcase name="curveIsMonotoneAndPassesItsPoints" classname="com.oscarvelz.candor.engine.EngineTest" time="0.002"/>
+  <testcase name="edgesFollowLeaves" classname="com.oscarvelz.candor.engine.EngineTest" time="1.445"/>
+  <testcase name="aLookTakesOnlyWhatWasChosen" classname="com.oscarvelz.candor.engine.EngineTest" time="0.003"/>
+  <testcase name="shadowsLiftDarkAndLeaveBright" classname="com.oscarvelz.candor.engine.EngineTest" time="0.024"/>
+  <testcase name="tableStaysCloseToTheExactMaths" classname="com.oscarvelz.candor.engine.EngineTest" time="0.672"/>
+  <testcase name="neutralTableChangesNothing" classname="com.oscarvelz.candor.engine.EngineTest" time="0.005"/>
+  <testcase name="jpegKeepsColorDetail" classname="com.oscarvelz.candor.engine.EngineTest" time="1.054"/>
+  <testcase name="thingsStandExactly" classname="com.oscarvelz.candor.engine.EngineTest" time="0.005"/>
+  <testcase name="noiseReductionLowersNoiseAndKeepsEdges" classname="com.oscarvelz.candor.engine.EngineTest" time="0.029"/>
+  <testcase name="oneCoreAndAllCoresAgree" classname="com.oscarvelz.candor.engine.EngineTest" time="0.304"/>
+  <testcase name="saturationZeroIsMono" classname="com.oscarvelz.candor.engine.EngineTest" time="0.015"/>
+  <testcase name="matchingAPhoto" classname="com.oscarvelz.candor.engine.EngineTest" time="5.121"/>
+  <testcase name="deeperColor" classname="com.oscarvelz.candor.engine.EngineTest" time="0.005"/>
+  <testcase name="edgeBrushStaysOnItsSide" classname="com.oscarvelz.candor.engine.EngineTest" time="0.115"/>
+  <testcase name="healingKeepsTheLight" classname="com.oscarvelz.candor.engine.EngineTest" time="0.097"/>
+  <testcase name="aLampLightsWhatFacesIt" classname="com.oscarvelz.candor.engine.EngineTest" time="0.101"/>
+  <testcase name="everyLookIsItsOwn" classname="com.oscarvelz.candor.engine.EngineTest" time="1.072"/>
+  <testcase name="alphaIsRespected" classname="com.oscarvelz.candor.engine.EngineTest" time="0.003"/>
+  <testcase name="anUneditedPixelReturnsExactly" classname="com.oscarvelz.candor.engine.EngineTest" time="0.352"/>
+  <testcase name="autoLiftsADarkPhotoAndCalmsABrightOne" classname="com.oscarvelz.candor.engine.EngineTest" time="0.002"/>
+  <testcase name="lensLeavesTheSubjectAlone" classname="com.oscarvelz.candor.engine.EngineTest" time="0.042"/>
+  <testcase name="colourModesKeepWhatTheyPromise" classname="com.oscarvelz.candor.engine.EngineTest" time="0.0"/>
+  <testcase name="blendModesMatchTheirFormula" classname="com.oscarvelz.candor.engine.EngineTest" time="0.011"/>
+  <testcase name="halfFloatsGoThereAndBack" classname="com.oscarvelz.candor.engine.EngineTest" time="0.018"/>
+  <testcase name="rangesReadThePhoto" classname="com.oscarvelz.candor.engine.EngineTest" time="0.005"/>
+  <testcase name="distanceMatchesBruteForce" classname="com.oscarvelz.candor.engine.EngineTest" time="0.042"/>
+  <testcase name="arrangeCropsLessThanTheOrderGiven" classname="com.oscarvelz.candor.engine.EngineTest" time="0.009"/>
+  <testcase name="manyEditsLoseNothingOnTheWay" classname="com.oscarvelz.candor.engine.EngineTest" time="0.043"/>
+  <system-out><![CDATA[strips vs whole: 12 of 294000 pixels differ, by at most 1 of 255
+stripe fill: mean error 0 of 255 over 1886 missing pixels
+pixels of an edge left in the focus band: 7 before, 1 after
+quick color reading, worst error 0.00000
+turned 7 degrees and back: off by 2.24 levels with the plain filter, 1.49 now
+336 layout and page pairs checked; layouts per count: 2:6, 3:8, 4:9, 5:9, 6:11, 7:10, 8:12, 9:11, 10:12, 11:12, 12:12
+pen line pressed harder and harder: 10, 32, 52 px wide
+80 brush strokes in the history: 1344 KB, against 187500 KB with whole pictures
+leaves before a sky, average edge error of 255: model's answer 39.5, redrawn by color 13.2, and between sky and leaf 7.0
+table vs exact: mean 0.514 levels, worst 35.7 (Noche 800), 119790 samples
+jpeg 50, one-pixel red and blue lines: average error 6.67 levels, 48079 bytes
+jpeg 95, one-pixel red and blue lines: average error 0.75 levels, 83529 bytes
+jpeg 100, one-pixel red and blue lines: average error 0.33 levels, 91379 bytes
+noise: 9.3 -> 2.8
+match china.jpg to flower.jpg: apart 0.43322182, then 0.09631026, 553 ms, curve [0.05, 0.15, 0.24, 0.33, 0.72], temp 71.0, sat 68.0
+match china.jpg to coffee.png: apart 0.39074942, then 0.09616969, 386 ms, curve [0.00, 0.24, 0.43, 0.52, 0.73], temp 73.0, sat 2.0
+match china.jpg to chelsea.png: apart 0.30440772, then 0.039724007, 395 ms, curve [0.18, 0.38, 0.47, 0.56, 0.70], temp 65.0, sat 59.0
+match flower.jpg to china.jpg: apart 0.43322182, then 0.13231412, 295 ms, curve [0.00, 0.57, 0.82, 0.91, 1.00], temp 0.0, sat -75.0
+match flower.jpg to coffee.png: apart 0.30129835, then 0.19267197, 306 ms, curve [0.00, 0.45, 0.56, 0.83, 0.93], temp 41.0, sat -38.0
+match flower.jpg to chelsea.png: apart 0.32902238, then 0.047785588, 258 ms, curve [0.24, 0.49, 0.59, 0.68, 0.77], temp 1.0, sat -66.0
+match coffee.png to china.jpg: apart 0.39074942, then 0.084445074, 341 ms, curve [0.00, 0.33, 0.82, 0.91, 1.00], temp -75.0, sat -56.0
+match coffee.png to flower.jpg: apart 0.30129835, then 0.10202529, 416 ms, curve [0.06, 0.15, 0.25, 0.52, 0.99], temp 6.0, sat -17.0
+match coffee.png to chelsea.png: apart 0.22676511, then 0.018588461, 377 ms, curve [0.19, 0.41, 0.53, 0.64, 0.93], temp -21.0, sat -22.0
+match chelsea.png to china.jpg: apart 0.30440772, then 0.1159776, 334 ms, curve [0.05, 0.14, 0.72, 0.88, 0.97], temp -75.0, sat -23.0
+match chelsea.png to flower.jpg: apart 0.32902238, then 0.08219911, 320 ms, curve [0.00, 0.09, 0.22, 0.85, 0.94], temp -4.0, sat -29.0
+match chelsea.png to coffee.png: apart 0.22676511, then 0.03684881, 361 ms, curve [0.01, 0.10, 0.41, 0.91, 1.00], temp 23.0, sat 0.0
+matching leaves 26% of the difference
+picked red 200,40,40 becomes [170, 84, 0], a neighbor orange 210,130,50 becomes [210, 130, 50]
+shadow light 60: gray 50 by 16, gray 215 by 0
+brush over a saw edge: 3012 px spilled into the sky plain, 0 with edges on (673 px missed on the roof)
+a healed mark is off by 5.9604645E-8 at most, a cloned one by 0.18000007
+source found at [24, 14]
+lamp on the left: ball's left 0.73795635, its right 0.0, wall in its shadow 0.012298048, wall above 0.15393573
+30 looks, all different
+2000 blend pairs checked
+crop loss as given 24.43, arranged 21.51
+six edits that cancel out: off by 1.884 levels when rounded each time, 0.000 now
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
