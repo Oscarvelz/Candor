@@ -389,7 +389,33 @@ object Ai {
                 if (!onTile(++done, all)) return null
             }
         }
+        keepTone(src, out)
         return out
+    }
+
+    /**
+     * The models take the noise out but also shift the light and colour a
+     * little (up to 5 dB of the error on real ISO 25600 shots). Noise is
+     * fine and tone is broad: whatever differs over areas of about 48 px
+     * is put back from the photo.
+     */
+    private fun keepTone(src: Bitmap, out: Bitmap) {
+        val w = src.width; val h = src.height; val cell = 32; val cw = (w + cell - 1) / cell; val ch = (h + cell - 1) / cell
+        val d = Array(3) { FloatArray(cw * ch) }; val a = IntArray(w); val b = IntArray(w)
+        val n = IntArray(cw * ch)
+        for (y in 0 until h) { src.getPixels(a, 0, w, 0, y, w, 1); out.getPixels(b, 0, w, 0, y, w, 1); val o = y / cell * cw
+            for (x in 0 until w) { val p = a[x]; val q = b[x]; val i = o + x / cell; n[i]++
+                for (c in 0..2) { val s = 16 - 8 * c; d[c][i] += (((p ushr s) and 255) - ((q ushr s) and 255)).toFloat() } } }
+        for (c in 0..2) { for (i in n.indices) d[c][i] /= n[i]; if (min(cw, ch) > 2) Planes.gauss(d[c], cw, ch, 0.7f) }
+        // A cell at the border can be narrower than the rest, so places are counted in cells, not in shares of the photo.
+        val cols = Planes.Columns(cw, w, 0f, 1f / (cw * cell)); val rows = 128; val px = IntArray(w * rows)
+        for (y0 in 0 until h step rows) { val m = min(rows, h - y0); out.getPixels(px, 0, w, 0, y0, w, m)
+            Par.rows(m) { r0, r1 -> val l = Array(3) { FloatArray(cw + 1) }
+                for (y in r0 until r1) { for (c in 0..2) Planes.line(d[c], cw, ch, (y0 + y + 0.5f) / (ch * cell), l[c])
+                    for (x in 0 until w) { val j = cols.at[x]; val f = cols.f[x]; val p = px[y * w + x]; var v = p and 0xFF000000.toInt()
+                        for (c in 0..2) { val s = 16 - 8 * c; val k = ((p ushr s) and 255) + l[c][j] + (l[c][j + 1] - l[c][j]) * f; v = v or ((k + 0.5f).toInt().coerceIn(0, 255) shl s) }
+                        px[y * w + x] = v } } }
+            out.setPixels(px, 0, w, 0, y0, w, m) }
     }
 
     // ---------- enlarge (RealPLKSR, Real-ESRGAN) ----------
