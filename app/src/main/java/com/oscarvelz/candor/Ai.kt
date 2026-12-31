@@ -278,10 +278,12 @@ object Ai {
      * The thing the taps describe, as a mask, white = selected. A tap with
      * keep = false takes that part away, so a wrong guess is corrected by
      * pointing at it instead of starting again.
+     * One tap can mean a tile, the roof or the whole house. The model answers
+     * with all three: [reach] 1, 2, 3 picks by size, 0 lets Candor choose.
      */
-    fun selectTaps(ctx: Context, src: Bitmap, taps: List<Pair<PointF, Boolean>>): Bitmap = job(Pack.SAM_DEC) { selectTapsNow(ctx, src, taps) }
+    fun selectTaps(ctx: Context, src: Bitmap, taps: List<Pair<PointF, Boolean>>, reach: Int = 0): Bitmap = job(Pack.SAM_DEC) { selectTapsNow(ctx, src, taps, reach) }
 
-    private fun selectTapsNow(ctx: Context, src: Bitmap, taps: List<Pair<PointF, Boolean>>): Bitmap {
+    private fun selectTapsNow(ctx: Context, src: Bitmap, taps: List<Pair<PointF, Boolean>>, reach: Int): Bitmap {
         samEmbeddings(ctx, src)
         val embShape = longArrayOf(1, 256, 64, 64)
         val n = taps.size
@@ -291,6 +293,7 @@ object Ai {
         val ptsT = fTensor(pts, longArrayOf(1, 1, n.toLong(), 2))
         val labT = lTensor(LongArray(n) { if (taps[it].second) 1L else 0L }, longArrayOf(1, 1, n.toLong()))
         val sess = session(ctx, Pack.SAM_DEC)
+        val cw = (samNW * 256 / 1024).coerceIn(1, 256); val ch = (samNH * 256 / 1024).coerceIn(1, 256)
         val logits = embT.use { posT.use { ptsT.use { labT.use {
             sess.run(mapOf(
                 "image_embeddings" to embT, "image_positional_embeddings" to posT,
@@ -298,16 +301,21 @@ object Ai {
             )).use { res ->
                 val iou = (res.get("iou_scores").get() as OnnxTensor).floatBuffer
                 val scores = FloatArray(iou.remaining()).also { iou.get(it) }
-                var best = 0
-                for (i in scores.indices) if (scores[i] > scores[best]) best = i
                 val masks = (res.get("pred_masks").get() as OnnxTensor).floatBuffer
-                masks.position(best * 256 * 256)
-                FloatArray(256 * 256).also { masks.get(it) }
+                val all = Array(scores.size) { k -> masks.position(k * 256 * 256); FloatArray(256 * 256).also { masks.get(it) } }
+                val area = IntArray(all.size) { k -> var a = 0; for (y in 0 until ch) for (x in 0 until cw) if (all[k][y * 256 + x] > 0f) a++; a }
+                val bySize = all.indices.sortedBy { area[it] }
+                val top = scores.max()
+                all[when {
+                    reach > 0 -> bySize[min(reach, bySize.size) - 1]
+                    // A first tap means the thing, not a detail of it, unless the larger answer is clearly worse.
+                    n == 1 -> bySize.last { scores[it] >= top - 0.12f }
+                    else -> all.indices.first { scores[it] == top }
+                }]
             }
         } } } }
         // The answer used to be cut to yes or no at 256 px, which left stairs.
         // Its confidence is kept while it is enlarged, then the edge follows the photo.
-        val cw = (samNW * 256 / 1024).coerceIn(1, 256); val ch = (samNH * 256 / 1024).coerceIn(1, 256)
         val m = FloatArray(cw * ch) { val v = logits[(it / cw) * 256 + it % cw]; 1f / (1f + exp(-v.coerceIn(-20f, 20f) * 1.6f)) }
         return refined(src, m, cw, ch)
     }

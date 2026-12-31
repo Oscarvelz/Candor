@@ -669,19 +669,28 @@ class EditorActivity : Desk() {
         panelStart("Select", if (sel == null) "Tap the person or object you mean. The first tap reads the photo; every tap after that is quick." else null)
         if (sel != null) {
             pickRow(listOf(true to "Tap adds", false to "Tap takes away"), tapKeep) { tapKeep = it; showTapPanel() }
+            if (view.taps.isNotEmpty()) pickStrip(listOf(0 to "Best guess", 1 to "Small part", 2 to "Larger part", 3 to "Whole thing"), tapReach) { tapReach = it; runSelect() }
             section("With the selection")
             row(btn("Adjust only this", true) { maskedAdjust(sel) }, btn("Lift to a layer") { liftSelection(sel) })
             row(btn("Remove it") { removeSelection(sel) }, btn("Cut out") { val m = sel; selectTool("cutout"); view.setCut(m); toast("Loaded in Cutout; press Apply cut") })
-            row(btn("Invert") { view.selectMask = inverted(sel); view.invalidate(); showTapPanel() }, btn("Clear") { view.selectMask = null; view.taps.clear(); tapKeep = true; view.invalidate(); showTapPanel() })
+            row(btn("Invert") { view.selectMask = inverted(sel); view.invalidate(); showTapPanel() }, btn("Clear") { view.selectMask = null; view.taps.clear(); tapKeep = true; tapReach = 0; view.invalidate(); showTapPanel() })
         }
         view.onTapPoint = { pt ->
-            val src = view.image!!
+            if (view.taps.isEmpty()) tapReach = 0
             view.taps.add(pt to (tapKeep || view.taps.isEmpty()))
-            val all = view.taps.toList()
-            runWork("Selecting", onFail = { view.taps.removeLastOrNull(); view.invalidate() }) {
-                val m = Ai.selectTaps(this, src, all)
-                runOnUiThread { view.selectMask = m; view.invalidate(); showTapPanel() }
-            }
+            runSelect { view.taps.removeLastOrNull(); view.invalidate() }
+        }
+    }
+
+    /** 0 best guess, 1 to 3 from the smallest answer to the largest. */
+    private var tapReach = 0
+
+    private fun runSelect(onFail: () -> Unit = {}) {
+        val src = view.image ?: return; val all = view.taps.toList(); val reach = tapReach
+        if (all.isEmpty()) return
+        runWork("Selecting", onFail = onFail) {
+            val m = Ai.selectTaps(this, src, all, reach)
+            runOnUiThread { view.selectMask = m; view.invalidate(); showTapPanel() }
         }
     }
 

@@ -198,6 +198,8 @@ class DeviceTest {
         // Filling a mark.
         val mask = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888); Canvas(mask).drawCircle(2900f, 1500f, 90f, Paint().apply { color = Color.WHITE })
         say("remove a 180 px mark from 12 MP, no model: 1.4.0 ${time(1) { Old140.inpaint(b, mask) }} ms, now ${time(2) { Imaging.inpaint(b, mask) }} ms")
+        // Android compiles code while it runs, so the first rows above were measured cold. The same two again, warm.
+        say("warm again: light + colour + sharpen 1.4.0 ${time(4) { Old140.sharpen(Old140.applyMatrix(b, m), 0.8f) }} ms, now ${time(4) { Develops.whole(b, g) }} ms; film look ${time(4) { Develops.whole(b, look) }} ms, on one core ${run { Par.limit = 1; time(2) { Develops.whole(b, look) }.also { Par.limit = 0 } }} ms")
         val rt = Runtime.getRuntime(); say("memory after the bench: java ${(rt.totalMemory() - rt.freeMemory()) / 1_000_000} MB, native ${Debug.getNativeHeapAllocatedSize() / 1_000_000} MB")
     }
 
@@ -311,6 +313,9 @@ class DeviceTest {
         ui { v.brushRadiusImg = 20f }; var q = FloatArray(4); ui { q = floatArrayOf(p[0] + v.toViewX(405f), p[1] + v.toViewY(243f), p[0] + v.toViewX(500f), p[1] + v.toViewY(243f)) }
         drag(q[0], q[1], q[2], q[3]); shot("30-remove-paint"); val was = v.image; press(a, if (ai) "Remove it (AI)" else "Remove it"); until("the fill") { v.image !== was }; settle(a); shot("31-removed")
         if (ai) { ui { a.selectTool("tap") }; settle(a); ui { q = floatArrayOf(p[0] + v.toViewX(200f), p[1] + v.toViewY(170f)) }; drag(q[0], q[1], q[0], q[1], steps = 1); until("the selection") { v.selectMask != null }; SystemClock.sleep(300); shot("32-select")
+            fun part(): Double { var m: Bitmap? = null; ui { m = v.selectMask }; return px(m!!).count { it and 255 > 127 } * 100.0 / (m!!.width * m!!.height) }
+            val sizes = listOf("Small part", "Larger part", "Whole thing").map { b -> var old: Bitmap? = null; ui { old = v.selectMask }; press(a, b); until(b) { v.selectMask !== old && v.selectMask != null }; SystemClock.sleep(300); part() }
+            shot("32-select-whole"); say("one tap, three sizes: ${sizes.joinToString(", ") { "%.1f%%".format(it) }} of the picture"); assertTrue(sizes[0] <= sizes[1] + 0.5 && sizes[1] <= sizes[2] + 0.5 && sizes[2] > sizes[0])
             press(a, "Adjust only this"); settle(a); slide(a, "Exposure", 0.15f); settle(a); shot("33-adjust-selection")
             ui { a.selectTool("cutout") }; settle(a); press(a, "Subject"); until("the cut") { v.alphaMask != null }; settle(a); shot("34-cutout") }
         ui { a.selectTool("enlarge") }; shot("35-enlarge"); ui { a.finish() }

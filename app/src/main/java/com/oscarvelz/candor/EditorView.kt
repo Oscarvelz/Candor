@@ -271,8 +271,10 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     private fun selTint(m: Bitmap): Bitmap {
         if (selSrc === m) return selBmp!!
         val s = Mips.fit(m, 1024); val p = IntArray(s.width * s.height); s.getPixels(p, 0, s.width, 0, 0, s.width, s.height)
-        val rgb = Pal.accentBright and 0xFFFFFF
-        for (i in p.indices) p[i] = (((p[i] and 255) * 120 / 255) shl 24) or rgb
+        // What is not selected goes dark; what is keeps its own colours and gets a gold edge.
+        val dark = Pal.bgDeep and 0xFFFFFF; val gold = Pal.accentBright and 0xFFFFFF
+        for (i in p.indices) { val v = p[i] and 255; val rim = 4 * v * (255 - v) / 255
+            p[i] = if (rim > 150) (rim.coerceAtMost(255) shl 24) or gold else ((255 - v) * 165 / 255 shl 24) or dark }
         return Bitmap.createBitmap(p, s.width, s.height, Bitmap.Config.ARGB_8888).also { selSrc = m; selBmp = it }
     }
 
