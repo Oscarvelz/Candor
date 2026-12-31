@@ -103,6 +103,8 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     val taps = mutableListOf<Pair<PointF, Boolean>>()
     var onTapPoint: ((PointF) -> Unit)? = null
     /** The next tap picks a color, whatever tool is open. */
+    /** The lamp stands somewhere new: its light has to be worked out again. */
+    var onLampMoved: (() -> Unit)? = null
     var pickOnce: ((PointF) -> Unit)? = null
 
     /** Brushes stay on the side of an edge they were started on. */
@@ -617,6 +619,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
 
     /** The points to hold: for a linear gradient start, end, middle; for a radial one middle, width, height. */
     private fun knobs(l: PLayer, q: Part): List<PointF> = when {
+        q.by == By.LAMP && q.p.size >= 5 -> listOf(onView(l, q.p[0], q.p[1]))
         q.by == By.LINEAR && q.p.size >= 4 -> listOf(onView(l, q.p[0], q.p[1]), onView(l, q.p[2], q.p[3]), onView(l, (q.p[0] + q.p[2]) / 2, (q.p[1] + q.p[3]) / 2))
         q.by == By.RADIAL && q.p.size >= 6 -> { val c = cos(q.p[4]); val s = sin(q.p[4]); listOf(onView(l, q.p[0], q.p[1]), onView(l, q.p[0] + c * q.p[2], q.p[1] + s * q.p[2]), onView(l, q.p[0] - s * q.p[3], q.p[1] + c * q.p[3])) }
         else -> emptyList()
@@ -632,6 +635,10 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
             c.restore(); stroke { c.drawLine(k[0].x, k[0].y, k[1].x, k[1].y, line) }
             knob(c, k[0].x, k[0].y); solid.color = Pal.bgDeep; c.drawCircle(k[1].x, k[1].y, context.dpf(10f), solid); stroke { c.drawCircle(k[1].x, k[1].y, context.dpf(9f), line) }
             solid.color = Pal.accentBright; c.drawCircle(k[2].x, k[2].y, context.dpf(5f), solid)
+        } else if (q.by == By.LAMP) {
+            // A small sun, larger the closer it stands to the person.
+            val x = k[0].x; val y = k[0].y; val n = context.dpf(8f + 5f * q.p[2]); for (i in 0 until 8) { val a = i * Math.PI.toFloat() / 4; stroke { c.drawLine(x + cos(a) * n * 1.45f, y + sin(a) * n * 1.45f, x + cos(a) * n * 1.95f, y + sin(a) * n * 1.95f, line) } }
+            solid.color = Pal.bgDeep; c.drawCircle(x, y, n * 1.15f, solid); solid.color = Pal.accentBright; c.drawCircle(x, y, n, solid)
         } else {
             for (f in listOf(1f, 1f - q.p[5].coerceIn(0f, 1f))) if (f > 0.02f) stroke { clipPath.rewind(); val cc = cos(q.p[4]); val ss = sin(q.p[4])
                 for (i in 0..72) { val t = i * Math.PI.toFloat() / 36; val a = cos(t) * q.p[2] * f; val b = sin(t) * q.p[3] * f; val p = onView(l, q.p[0] + a * cc - b * ss, q.p[1] + a * ss + b * cc); if (i == 0) clipPath.moveTo(p.x, p.y) else clipPath.lineTo(p.x, p.y) }
@@ -643,7 +650,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     private var held: Part? = null; private var heldAt = PointF()
 
     private fun maskGrab(e: MotionEvent) {
-        val l = maskLayer ?: return; val q = piece ?: return; if (q.by != By.LINEAR && q.by != By.RADIAL) return
+        val l = maskLayer ?: return; val q = piece ?: return; if (q.by != By.LINEAR && q.by != By.RADIAL && q.by != By.LAMP) return
         val k = knobs(l, q); val near = k.indices.minByOrNull { hypot(e.x - k[it].x, e.y - k[it].y) }
         heldAt = inPiece(l, toImage(e.x, e.y)); held = q
         grab = if (near != null && hypot(e.x - k[near].x, e.y - k[near].y) < context.dpf(30f)) near + 1
@@ -662,7 +669,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
             2 -> { val dx = p.x - o[0]; val dy = p.y - o[1]; o[2] = max(0.01f, hypot(dx, dy)); o[4] = Math.toRadians(catchAngle(Math.toDegrees(atan2(dy, dx).toDouble()).toFloat()).toDouble()).toFloat() }
             3 -> { val dx = p.x - o[0]; val dy = p.y - o[1]; o[3] = max(0.01f, abs(dy * cos(o[4]) - dx * sin(o[4]))) }
         }
-        putPiece(q.with(p = o))
+        putPiece(q.with(p = o)); if (q.by == By.LAMP) onLampMoved?.invoke()
     }
 
     // --- one finger ---
@@ -772,7 +779,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
         val tap = !dragging && e.eventTime - downT < 350
         if (tap && pickOnce != null) { if (p.x >= 0f && p.y >= 0f && p.x < b.width && p.y < b.height) { val f = pickOnce!!; pickOnce = null; finish(true); f(p) }; return }
         if (mode == EditMode.MASK && started) { finish(true); onPieceChanged?.invoke(); refresh(); return }
-        if (tap && (mode == EditMode.TAP || (mode == EditMode.MASK && (maskHand == 3 || piece?.by == By.COLOR || piece?.by == By.LIGHT)))) {
+        if (tap && (mode == EditMode.TAP || (mode == EditMode.MASK && (maskHand == 3 || piece?.by == By.COLOR || piece?.by == By.LIGHT || piece?.by == By.DISTANCE)))) {
             // A tap on the empty band around the photo selects nothing.
             if (p.x >= 0f && p.y >= 0f && p.x < b.width && p.y < b.height) onTapPoint?.invoke(p)
             return

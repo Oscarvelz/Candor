@@ -9,10 +9,10 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** The ways to say which part of a photo is meant. */
-enum class By(val label: String) { SUBJECT("Subject"), SKY("Sky"), BACKGROUND("Background"), OBJECT("Object"), BRUSH("Brush"), LINEAR("Linear"), RADIAL("Radial"), COLOR("Color"), LIGHT("Light");
+enum class By(val label: String) { SUBJECT("Subject"), SKY("Sky"), BACKGROUND("Background"), OBJECT("Object"), BRUSH("Brush"), LINEAR("Linear"), RADIAL("Radial"), COLOR("Color"), LIGHT("Light"), DISTANCE("Distance"), LAMP("Lamp");
     /** Worked out from what the photo shows, so on another photo it has to be worked out again. */
-    val reads: Boolean get() = this == SUBJECT || this == SKY || this == BACKGROUND || this == OBJECT
-    val painted: Boolean get() = reads || this == BRUSH }
+    val reads: Boolean get() = this == SUBJECT || this == SKY || this == BACKGROUND || this == OBJECT || this == DISTANCE || this == LAMP
+    val painted: Boolean get() = this == BRUSH || (reads && this != DISTANCE && this != LAMP) }
 
 enum class Join(val label: String) { ADD("Add"), SUBTRACT("Subtract"), INTERSECT("Overlap") }
 
@@ -149,6 +149,8 @@ class Stroker(from: Plate, private val hard: Float, private val erase: Boolean, 
  * [p] by kind. LINEAR: x and y where it is full, x and y where it ends.
  * RADIAL: middle x, y, half width, half height, angle, feather 0..1.
  * COLOR: reach, then OKLab for every color picked. LIGHT: from, to, softness.
+ * DISTANCE: from, to, softness, on a plate that is 0 up close and 1 far away.
+ * LAMP: x, y, height over what is there, reach, shadows; its plate is the light that falls.
  * Painted kinds: feather 0..100.
  */
 class Part(val by: By, val join: Join = Join.ADD, val invert: Boolean = false, val p: FloatArray = FloatArray(0), val plate: Plate? = null) {
@@ -206,6 +208,9 @@ class MaskSet(val parts: List<Part>, val invert: Boolean = false) {
             By.LIGHT -> { if (photo == null) { java.util.Arrays.fill(row, 0f); return }
                 val i0 = y * photo.w; val s = max(0.004f, p[2])
                 for (x in 0 until w) { val i = i0 + x; val v = photo.r[i] * 0.299f + photo.g[i] * 0.587f + photo.b[i] * 0.114f
+                    row[x] = (if (p[0] <= 0f) 1f else 1f - smooth((p[0] - v) / s)) * (if (p[1] >= 1f) 1f else 1f - smooth((v - p[1]) / s)) } }
+            By.DISTANCE -> { val t = q.plate; if (t == null) { java.util.Arrays.fill(row, 0f); return }; val s = max(0.01f, p[2])
+                for (x in 0 until w) { val cx = x + 0.5f; val v = t.sample((m[0] * cx + m[1] * cy + m[2]) / lw, (m[3] * cx + m[4] * cy + m[5]) / lh)
                     row[x] = (if (p[0] <= 0f) 1f else 1f - smooth((p[0] - v) / s)) * (if (p[1] >= 1f) 1f else 1f - smooth((v - p[1]) / s)) } }
             else -> { val t = q.soft; if (t == null) { java.util.Arrays.fill(row, 0f); return }
                 for (x in 0 until w) { val cx = x + 0.5f; row[x] = t.sample((m[0] * cx + m[1] * cy + m[2]) / lw, (m[3] * cx + m[4] * cy + m[5]) / lh) } }

@@ -423,4 +423,26 @@ class EngineTest {
         val e = g.only(setOf(Share.EFFECTS, Share.MIXER)); assertEquals(30f, e[P.GRAIN], 0f); assertEquals(70f, e[P.GRAIN_SIZE], 0f); assertEquals(0f, e[P.EXPOSURE], 0f); assertEquals(1, e.spots.size); assertEquals(40f, e.mix[3], 0f); assertEquals(g, g.only(Share.values().toSet()))
         assertTrue(Grade.of(P.GRAIN_SIZE to 80, P.VIG_MID to 10, P.BLENDING to 90).isNeutral); assertEquals(70f, g.scaled(.5f)[P.GRAIN_SIZE], 0f)
     }
+
+    @Test fun aLampLightsWhatFacesIt() {
+        // A ball on a wall, the lamp to its left and in front.
+        val w = 300; val h = 200; val near = FloatArray(w * h) { val x = it % w - 150f; val y = it / w - 100f; val d = 1600f - x * x - y * y; if (d > 0) 0.2f + kotlin.math.sqrt(d) / 150f else 0.2f }
+        val r = Relief.of(near, w, h); val a = r.light(floatArrayOf(60f / 300, 100f / 300, .3f, .7f, 1f)); fun v(x: Int, y: Int) = a[y * w + x]
+        println("lamp on the left: ball's left ${v(125, 100)}, its right ${v(178, 100)}, wall in its shadow ${v(205, 100)}, wall above ${v(205, 40)}"); assertTrue(v(125, 100) > 2.5f * v(178, 100)); assertTrue(v(205, 40) > 2f * v(205, 100)); assertTrue(a.all { it in 0f..1f })
+        val open = r.light(floatArrayOf(60f / 300, 100f / 300, .3f, .7f, 0f)); assertTrue(open[100 * w + 205] > v(205, 100) * 2)
+        val p = MaskSet(listOf(Part(By.DISTANCE, plate = Plate.of(near, w, h), p = floatArrayOf(0f, .25f, .05f)))); val o = FloatArray(w * h); p.fill(o, w, h, floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f), w.toFloat(), h.toFloat(), null); assertTrue(o[0] > .95f && o[100 * w + 150] < .05f)
+    }
+
+    @Test fun matchingAPhoto() {
+        val names = listOf("china.jpg", "flower.jpg", "coffee.png", "chelsea.png"); val dir = listOf("app/src/androidTest/assets", "src/androidTest/assets", "/home/claude/candor/app/src/androidTest/assets").map { java.io.File(it) }.first { it.isDirectory }
+        val io = Class.forName("javax.imageio.ImageIO").getMethod("read", java.io.File::class.java)
+        val p = names.map { n -> val i = io.invoke(null, java.io.File(dir, n)); val c = i.javaClass; val w = c.getMethod("getWidth").invoke(i) as Int; val h = c.getMethod("getHeight").invoke(i) as Int; c.getMethod("getRGB", Int::class.java, Int::class.java, Int::class.java, Int::class.java, IntArray::class.java, Int::class.java, Int::class.java).invoke(i, 0, 0, w, h, null, 0, w) as IntArray }.map { a -> IntArray(a.size / 23) { a[it * 23] or (255 shl 24) } }
+        var sum = 0f; var n = 0
+        for (i in p.indices) for (j in p.indices) if (i != j) { val t = System.nanoTime(); val g = Match.of(p[i], p[j]); val ms = (System.nanoTime() - t) / 1_000_000; val e = Lut.Eval(g); val s = FloatArray(3)
+            val r = IntArray(p[i].size) { val c = p[i][it]; val o = floatArrayOf(((c shr 16) and 255) / 255f, ((c shr 8) and 255) / 255f, (c and 255) / 255f); e.run(o, s); (255 shl 24) or ((o[0] * 255).toInt() shl 16) or ((o[1] * 255).toInt() shl 8) or (o[2] * 255).toInt() }
+            val a = Match.apart(p[i], p[j]); val b = Match.apart(r, p[j]); println("match ${names[i]} to ${names[j]}: apart $a, then $b, $ms ms, curve ${g.curves[0].map { "%.2f".format(it.y) }}, temp ${g[P.TEMP]}, sat ${g[P.SATURATION]}"); sum += b / a; n++; assertTrue(b < a * .7f) }
+        println("matching leaves ${"%.0f".format(100 * sum / n)}% of the difference")
+        // Matching a photo to itself changes next to nothing.
+        val g = Match.of(p[0], p[0]); val o = floatArrayOf(.5f, .5f, .5f); Lut.Eval(g).run(o, FloatArray(3)); for (c in o) assertEquals(.5f, c, .02f)
+    }
 }

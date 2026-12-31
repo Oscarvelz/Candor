@@ -49,17 +49,18 @@ object Kits {
      * Without [find], masks that would need looking are left out too (small previews).
      */
     fun lay(ctx: Context, kit: JSONArray, b: Bitmap, id: String?, find: Boolean = true): Laid {
-        val out = ArrayList<PLayer>(); val left = ArrayList<String>(); var cut: Bitmap? = null; var sky: Bitmap? = null; var n = System.nanoTime()
+        val out = ArrayList<PLayer>(); val left = ArrayList<String>(); var cut: Bitmap? = null; var sky: Bitmap? = null; var relief: com.oscarvelz.candor.engine.Relief? = null; var n = System.nanoTime()
         for (i in 0 until kit.length()) { val o = kit.getJSONObject(i); val name = o.getString("name"); var set: MaskSet? = null
             val ps = parts(o)
             if (ps != null) { val keep = ArrayList<Part>(); var gone = false
-                for ((k, q) in ps.withIndex()) { val plate = when { !q.by.painted -> null
+                for ((k, q) in ps.withIndex()) { val plate = when { q.by == By.LAMP || q.by == By.DISTANCE -> { if (!find || !Pack.has(ctx, Pack.DEPTH)) { if (k == 0) gone = true; continue }; if (q.by == By.LAMP) (relief ?: Ai.relief(ctx, b).also { relief = it }).plate(q.p) else Ai.distance(ctx, b) }
+                        !q.by.painted -> null
                         q.by == By.BRUSH || q.by == By.OBJECT || !find -> { if (k == 0) gone = true; continue }
                         q.by == By.SKY -> { if (!Pack.has(ctx, Pack.DEPTH)) { if (k == 0) gone = true; continue }; PLayer.plateOf(sky ?: Ai.sky(ctx, b).also { sky = it }) }
                         else -> { if (!Pack.has(ctx, Pack.ISNET) && !Pack.has(ctx, Pack.BIREF)) { if (k == 0) gone = true; continue }; val c = cut ?: Ai.cutoutGeneral(ctx, b).also { cut = it }; PLayer.plateOf(if (q.by == By.BACKGROUND) inverted(c) else c) } }
                     if (k == 0 && plate?.isEmpty == true) { gone = true; if (find) left.add("$name: nothing like it in this photo"); break }
                     keep.add(q.with(plate = plate)) }
-                if (gone) { if (find && left.none { it.startsWith("$name:") }) left.add("$name: painted or picked by hand on the other photo"); continue }
+                if (gone) { if (find && left.none { it.startsWith("$name:") }) left.add(if (ps[0].by == By.BRUSH || ps[0].by == By.OBJECT) "$name: painted or picked by hand on the other photo" else "$name: needs the AI pack, on the home screen"); continue }
                 set = MaskSet(keep, o.optBoolean("inv")) }
             out.add(PLayer(n++, name, Drafts.BLANK, Drafts.BLANK, null, b.width / 2f, b.height / 2f, 1f, 0f, opacity = o.getInt("op"), kind = Kind.ADJUST, mode = Mode.of(o.optString("mode")), grade = Recipes.fromJson(ctx, o.getJSONObject("grade")), lookId = id ?: o.optString("look").ifEmpty { null }, lw = b.width, lh = b.height).apply { mask = set; full = o.getInt("op") }) }
         return Laid(out, left)

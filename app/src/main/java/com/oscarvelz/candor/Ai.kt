@@ -606,6 +606,10 @@ object Ai {
     private var depthOf: Depth? = null
 
     /** Measured once per photo; every change of focus or strength after that is only drawing. */
+    /** The distances in a photo as a relief a lamp can shine on, and as a plate for masks: 0 up close, 1 far away. */
+    fun relief(ctx: Context, src: Bitmap): com.oscarvelz.candor.engine.Relief { val d = depth(ctx, src); return com.oscarvelz.candor.engine.Relief.of(d.near, d.w, d.h) }
+    fun distance(ctx: Context, src: Bitmap): com.oscarvelz.candor.engine.Plate { val d = depth(ctx, src); return com.oscarvelz.candor.engine.Plate.of(FloatArray(d.near.size) { 1f - d.near[it] }, d.w, d.h) }
+
     fun depth(ctx: Context, src: Bitmap): Depth = job(Pack.DEPTH, Pack.YUNET) { depthNow(ctx, src) }
 
     private fun depthNow(ctx: Context, src: Bitmap): Depth {

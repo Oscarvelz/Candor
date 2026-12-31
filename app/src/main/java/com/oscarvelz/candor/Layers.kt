@@ -61,7 +61,7 @@ class PLayer(
     var shadowBlur: Int = 30, var shadowDist: Int = 20,
     var outline: Int = 0, var outlineColor: Int = Color.WHITE,
     /** Size of the layer's own space. A photo's is its bitmap; the others span the picture they were made on. */
-    val lw: Int = bitmap.width, val lh: Int = bitmap.height,
+    var lw: Int = bitmap.width, var lh: Int = bitmap.height,
     private val cache: LayerCache = LayerCache(),
     /** Which part of the picture an adjustment or a fill touches, or null for all of it. */
     var mask: com.oscarvelz.candor.engine.MaskSet? = null,

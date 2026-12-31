@@ -652,6 +652,25 @@ class DeviceTest {
         while (SystemClock.elapsedRealtime() < end) { ins.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(t)?.firstOrNull { it.text?.toString().equals(t, true) }?.let { var n: android.view.accessibility.AccessibilityNodeInfo? = it; while (n != null && !n.isClickable) n = n.parent; if (n != null) { n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK); ins.waitForIdleSync(); return } }; SystemClock.sleep(150) }
         shot("stuck"); fail("no $t to press") }
 
+    // ---------- the lamp, distance, another photo's colors ----------
+
+    @Test fun h1_lampDistanceMatch() {
+        val ai = models(); val a = editor("flower.jpg", "mask"); val v = a.view; val p = at(v); shot("b0-kinds"); count(a, "Mask, new", v); if (!ai) { ui { a.finish() }; return }
+        val f0 = Compositor.full(v.scene()!!); val t = SystemClock.elapsedRealtime(); press(a, "Lamp"); until("the lamp") { v.pLayers.lastOrNull()?.mask?.parts?.firstOrNull()?.by == By.LAMP }; settle(a); say("AI lamp placed after ${SystemClock.elapsedRealtime() - t} ms"); shot("b1-lamp"); count(a, "Mask, lamp", v)
+        fun q(x: Float, y: Float): FloatArray { var r = FloatArray(2); ui { r = floatArrayOf(p[0] + v.toViewX(x), p[1] + v.toViewY(y)) }; return r }
+        var one: Plate? = null; ui { one = v.pLayers.last().mask!!.parts[0].plate }; val w = v.image!!.width; val h = v.image!!.height; val s = max(w, h).toFloat(); val k = q(w * 0.72f * (w / s) / (w / s), h * 0.28f); val to = q(w * 0.18f, h * 0.3f)
+        drag(k[0], k[1], to[0], to[1]); until("the new light") { v.pLayers.last().mask!!.parts[0].plate !== one }; SystemClock.sleep(700); settle(a); shot("b2-lamp-left"); val left = Compositor.full(v.scene()!!); keep(left, "lamp-left")
+        ui { val m = v.pLayers.last().mask!!.parts[0]; assertTrue("the lamp did not move: ${m.p.toList()}", m.p[0] < 0.4f); assertTrue(m.plate!!.sample(.25f, .3f) > m.plate!!.sample(.9f, .8f)) }; assertFalse(left.sameAs(f0))
+        for (i in 0 until 8) { slide(a, "Shadows", if (i % 2 == 0) 0.1f else -0.1f) }; settle(a)
+        press(a, "New"); press(a, "Distance"); until("the distances") { v.pLayers.last().mask!!.parts[0].by == By.DISTANCE }; settle(a); shot("b3-distance"); count(a, "Mask, distance", v)
+        ui { val m = v.pLayers.last().mask!!.parts[0].plate!!; say("   distance: flower ${m.sample(.48f, .5f)}, leaves behind ${m.sample(.9f, .12f)}"); assertTrue(m.sample(.48f, .5f) < .3f && m.sample(.9f, .12f) > .5f); a.selectTool("mask") }
+        // The panel steps aside.
+        val h0 = v.height; press(a, "Mask"); SystemClock.sleep(400); settle(a); shot("b4-room-for-the-photo"); val h1 = v.height; say("the photo area grows from $h0 to $h1 pixels high of ${a.window.decorView.height}"); assertTrue(h1 > h0 * 1.5f); press(a, "Mask"); SystemClock.sleep(300); assertEquals(h0, v.height)
+        // Another photo's colors.
+        press(a, "Looks"); settle(a); val m0 = apart(Compositor.full(v.scene()!!), asset("coffee.png")); a.runOnUiThread { a.matchTo(Uri.parse(assetUri("coffee.png"))) }; until("the match") { v.pLayers.lastOrNull()?.lookId == "match" }; settle(a); shot("b5-matched"); ui { v.pLayers.last().opacity = 255 }; val m1 = apart(Compositor.full(v.scene()!!), asset("coffee.png")); say("matched to another photo: $m0 apart before, $m1 after"); assertTrue(m1 < m0 * .8f); ui { a.finish() }
+    }
+    private fun apart(a: Bitmap, b: Bitmap) = com.oscarvelz.candor.engine.Match.apart(px(Bitmap.createScaledBitmap(a, 300, 200, true)), px(Bitmap.createScaledBitmap(b, 300, 200, true)))
+
     // ---------- RAW ----------
 
     /** Two photos from the space station, public domain as NASA's work, from the test files of the rawpy project. */
