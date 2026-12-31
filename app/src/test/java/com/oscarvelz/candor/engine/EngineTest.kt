@@ -305,9 +305,12 @@ class EngineTest {
 
     /** Every size, down to one pixel; read back by a reader that is not ours. */
     @Test fun jpegKeepsColorDetail() {
-        fun back(w: Int, h: Int, q: Int, p: (Int, Int) -> Int): Pair<java.awt.image.BufferedImage, Int> { val o = java.io.ByteArrayOutputStream(); Jpeg.write(w, h, q, o) { y, r -> for (x in 0 until w) r[x] = p(x, y) }
-            val i = javax.imageio.ImageIO.read(java.io.ByteArrayInputStream(o.toByteArray())); assertEquals(w, i.width); assertEquals(h, i.height); return i to o.size() }
-        fun err(w: Int, h: Int, i: java.awt.image.BufferedImage, p: (Int, Int) -> Int): Double { var s = 0L; for (y in 0 until h) for (x in 0 until w) { val a = p(x, y); val b = i.getRGB(x, y); for (k in intArrayOf(16, 8, 0)) s += Math.abs(((a shr k) and 255) - ((b shr k) and 255)) }; return s / (3.0 * w * h) }
+        // The desktop Java reader, reached by name: Android's own library, which this compiles against, has none.
+        val read = Class.forName("javax.imageio.ImageIO").getMethod("read", java.io.InputStream::class.java)
+        fun back(w: Int, h: Int, q: Int, p: (Int, Int) -> Int): Pair<IntArray, Int> { val o = java.io.ByteArrayOutputStream(); Jpeg.write(w, h, q, o) { y, r -> for (x in 0 until w) r[x] = p(x, y) }
+            val i = read.invoke(null, java.io.ByteArrayInputStream(o.toByteArray())); val c = Class.forName("java.awt.image.BufferedImage"); assertEquals(w, c.getMethod("getWidth").invoke(i)); assertEquals(h, c.getMethod("getHeight").invoke(i))
+            val t = Integer.TYPE; return (c.getMethod("getRGB", t, t, t, t, IntArray::class.java, t, t).invoke(i, 0, 0, w, h, null, 0, w) as IntArray) to o.size() }
+        fun err(w: Int, h: Int, i: IntArray, p: (Int, Int) -> Int): Double { var s = 0L; for (y in 0 until h) for (x in 0 until w) { val a = p(x, y); val b = i[y * w + x]; for (k in intArrayOf(16, 8, 0)) s += Math.abs(((a shr k) and 255) - ((b shr k) and 255)) }; return s / (3.0 * w * h) }
         for ((w, h) in listOf(1 to 1, 7 to 9, 8 to 8, 17 to 300, 640 to 427)) { val r = java.util.Random(3); val n = IntArray(w * h) { r.nextInt(1 shl 24) }; val p = { x: Int, y: Int -> n[y * w + x] }; val e = err(w, h, back(w, h, 100, p).first, p); assertTrue("noise at 100, $w x $h: $e", e < 1.0) }
         val lines = { x: Int, _: Int -> if (x % 2 == 0) 0xC83C3C else 0x3C3CC8 }
         for (q in listOf(50, 95, 100)) { val (i, size) = back(400, 400, q, lines); println("jpeg $q, one-pixel red and blue lines: average error ${"%.2f".format(err(400, 400, i, lines))} levels, $size bytes") ; if (q >= 95) assertTrue(err(400, 400, i, lines) < 3) }
