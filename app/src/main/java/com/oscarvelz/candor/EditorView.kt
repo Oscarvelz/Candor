@@ -354,7 +354,11 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     fun setCut(m: Bitmap?) { alphaMask = m; alphaVersion++; refresh() }
 
     fun clearMask() { mask = null; invalidate() }
-    fun maskHasPaint(): Boolean = mask != null && image != null && Imaging.paintBounds(image!!, mask!!) != null
+    fun maskHasPaint(): Boolean {
+        val m = mask ?: return false; val b = image ?: return false
+        Mips.forget(m)                       // the brush has changed it since
+        return Imaging.paintBounds(b, m) != null
+    }
 
     /** The full-size picture with everything on it. */
     fun flatten(): Bitmap = Compositor.full(Scene(image!!, pLayers.map { it.snap() }, layers.map { it.copy() }))

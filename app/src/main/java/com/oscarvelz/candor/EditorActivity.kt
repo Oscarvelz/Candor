@@ -183,6 +183,7 @@ class EditorActivity : Desk() {
             "remove" -> EditMode.REMOVE; "cutout" -> EditMode.CUTOUT; "tap", "blur" -> EditMode.TAP; "move" -> EditMode.MOVE
             "layers" -> EditMode.LAYERS; "crop" -> EditMode.CROP; "text" -> EditMode.TEXT; else -> EditMode.VIEW
         }
+        panelRoom()
         showPanel()
         panelScroll.scrollTo(0, 0)
         buildRail(); refreshLayerStrip()
@@ -241,7 +242,10 @@ class EditorActivity : Desk() {
         for (l in Recipes.all(this)) if (family == "All" || l.family == family) tile(l.id, l.name, l, now?.lookId == l.id)
         val s = strip(r)
         s.setOnScrollChangeListener { _, x, _, _, _ -> lookScroll = x }
-        put(s, 10); s.post { s.scrollTo(lookScroll, 0) }
+        put(s, 10)
+        // Back where it was, unless the look in use would be out of sight.
+        s.post { val c = tiles.firstOrNull { it.first.chosen }?.first; val see = c == null || (c.left >= lookScroll && c.right <= lookScroll + s.width)
+            s.scrollTo(if (see) lookScroll else (c!!.left - s.width / 2 + c.width / 2).coerceAtLeast(0), 0) }
         if (now != null) {
             slide("Strength", 0, 100, now.opacity * 100 / 255, 100, onStart = { pushHistory() }, onDone = { touched(); view.refresh() }) { lookLayer?.opacity = it * 255 / 100; view.refresh(true) }
             row(btn("Edit recipe") { adjustId = now.id; val k = now.id; selectTool("adjust"); adjustId = k; showAdjustPanel() },
@@ -328,6 +332,7 @@ class EditorActivity : Desk() {
             pickStrip(listOf<Pair<Long?, String>>(base to "Whole picture") + (photos + masked).map { it.id to it.name }, l?.id ?: base) { adjustId = it; showAdjustPanel() }
         }
         pickStrip(listOf("Light", "Color", "Curves", "Mixer", "Grading", "Detail", "Effects").map { it to it + if (tabUsed(it, g)) " •" else "" }, adjustTab) { adjustTab = it; showAdjustPanel() }
+        panelRoom(if (adjustTab == "Curves") 1.7f else 1f)
         section(if (l != null && l.kind == Kind.PHOTO) "$adjustTab · ${l.name}" else adjustTab)
         fun s(p: P, colors: IntArray? = null) = slide(p.label, p.min, p.max, g[p].toInt(), p.def.toInt(), colors, onStart = { adjustStart() }, onDone = { adjustDone() }) { v -> adjustLayer()?.grade?.set(p, v.toFloat()); view.refresh(true) }
         when (adjustTab) {

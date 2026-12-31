@@ -99,8 +99,8 @@ class DeviceTest {
     }
 
     @Test fun a3_emptyStackIsUntouched() {
-        val b = asset("coffee.png"); assertTrue(b.sameAs(Compositor.full(Scene(b))))
-        assertTrue(b.sameAs(Compositor.full(Scene(b, listOf(adjust(b, Grade()))))))
+        val b = asset("coffee.png"); assertArrayEquals(px(b), px(Compositor.full(Scene(b))))
+        assertArrayEquals(px(b), px(Compositor.full(Scene(b, listOf(adjust(b, Grade()))))))
     }
 
     @Test fun a4_maskLimitsAnAdjustment() {
@@ -150,8 +150,8 @@ class DeviceTest {
 
     @Test fun b3_undoBringsBackEveryPixel() {
         val dir = File(app.cacheDir, "h-test").apply { deleteRecursively(); mkdirs() }
-        // A budget of 20 MB forces the older steps to disk.
-        val h = History(dir, 20_000_000L); val steps = (0 until 12).map { i -> asset("china.jpg").also { Canvas(it).drawColor(Color.argb(60, i * 20, 40, 200 - i * 10)) } }
+        // Twelve pictures of about 1 MB: a budget of 5 MB forces the older steps to disk.
+        val h = History(dir, 5_000_000L); val steps = (0 until 12).map { i -> asset("china.jpg").also { Canvas(it).drawColor(Color.argb(60, i * 20, 40, 200 - i * 10)) } }
         fun st(i: Int) = EditorState(steps[i], null, emptyList(), emptyList(), -1)
         val copies = steps.map { px(it) }
         for (i in 0 until 11) { h.push(st(i)); h.trim(st(i + 1)) }
@@ -173,7 +173,7 @@ class DeviceTest {
     private inline fun time(n: Int = 3, f: () -> Unit): Long { var best = Long.MAX_VALUE; repeat(n) { val t = System.nanoTime(); f(); best = minOf(best, System.nanoTime() - t) }; return best / 1_000_000 }
 
     @Test fun c1_speed() {
-        say("machine: ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${Build.SUPPORTED_ABIS[0]}, ${Par.cores} cores, debug build")
+        say("machine: ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${Build.SUPPORTED_ABIS[0]}, ${Par.cores} cores, ${if (app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) "debuggable" else "optimized"} build")
         val b = big(4000, 3000)
         val m = Old140.adjustMatrix(12, 15, 10, 8, 5)
         val oldAdj = time { Old140.sharpen(Old140.applyMatrix(b, m), 0.8f) }

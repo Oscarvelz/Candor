@@ -1,0 +1,2 @@
+HSPLcom/oscarvelz/candor/**->**(**)**
+Lcom/oscarvelz/candor/**;

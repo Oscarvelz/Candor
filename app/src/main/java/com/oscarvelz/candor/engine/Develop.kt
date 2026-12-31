@@ -171,23 +171,30 @@ object Develop {
         val sh = g[P.SHADOWS] / 100f; val hi = g[P.HIGHLIGHTS] / 100f
         val cl = g[P.CLARITY] / 100f; val dh = g[P.DEHAZE] / 100f
         if (sh == 0f && hi == 0f && cl == 0f && dh == 0f) return
+        val ck = cl * (if (cl > 0) 1.05f else 0.7f)
+        val cols = Planes.Columns(s.w, w, p.u0, p.du)
+        val air = s.air; val haze = s.haze
         Par.rows(h) { y0, y1 ->
-            val sm = Planes.Sampler(s.w, s.h)
+            val at = cols.at; val fr = cols.f
+            val la = FloatArray(s.w + 1); val lb = FloatArray(s.w + 1); val lh = FloatArray(s.w + 1)
             for (yy in y0 until y1) {
-                sm.row(p.v0 + (yy + 0.5f) * p.dv)
+                val v = p.v0 + (yy + 0.5f) * p.dv
+                Planes.line(s.a, s.w, s.h, v, la); Planes.line(s.b, s.w, s.h, v, lb)
+                if (dh != 0f) Planes.line(haze!!, s.w, s.h, v, lh)
                 var i = yy * w
                 for (x in 0 until w) {
                     val c = px[i]
                     if (c ushr 24 == 0) { i++; continue }
-                    sm.col(p.u0 + (x + 0.5f) * p.du)
+                    val j = at[x]; val f = fr[x]
                     var r = ((c ushr 16) and 255) / 255f; var gg = ((c ushr 8) and 255) / 255f; var b = (c and 255) / 255f
                     val y = r * 0.299f + gg * 0.587f + b * 0.114f
-                    val base = (sm.at(s.a) * y + sm.at(s.b)).coerceIn(0f, 1f)
+                    var base = (la[j] + (la[j + 1] - la[j]) * f) * y + lb[j] + (lb[j + 1] - lb[j]) * f
+                    if (base < 0f) base = 0f else if (base > 1f) base = 1f
                     if (dh != 0f) {
-                        val hz = sm.at(s.haze!!)
+                        val hz = lh[j] + (lh[j + 1] - lh[j]) * f
                         if (dh > 0) {
                             val t = max(0.3f, 1f - dh * 0.66f * hz)
-                            r = (r - s.air) / t + s.air; gg = (gg - s.air) / t + s.air; b = (b - s.air) / t + s.air
+                            r = (r - air) / t + air; gg = (gg - air) / t + air; b = (b - air) / t + air
                         } else {
                             val m = -dh * (0.18f + 0.5f * hz)
                             r += (0.92f - r) * m; gg += (0.92f - gg) * m; b += (0.92f - b) * m
@@ -196,9 +203,8 @@ object Develop {
                     if (sh != 0f || hi != 0f || cl != 0f) {
                         val q = 1f - base
                         val nb = base + sh * 1.30f * base * q * q * q + hi * 1.25f * q * base * base * base
-                        val d = y - base
                         val mid = 4f * base * q
-                        val ny = nb + d * (1f + cl * (if (cl > 0) 1.05f else 0.7f) * (0.35f + 0.65f * mid))
+                        val ny = nb + (y - base) * (1f + ck * (0.35f + 0.65f * mid))
                         // Scale the colour with its light; a small add keeps noise in deep black quiet.
                         val k = (max(ny, 0f) + 0.012f) / (y + 0.012f)
                         r *= k; gg *= k; b *= k
@@ -212,22 +218,26 @@ object Develop {
 
     private fun light(px: IntArray, w: Int, h: Int, g: Grade, s: Surround, p: Place) {
         val gl = g[P.GLOW] / 100f * 0.75f; val ha = g[P.HALATION] / 100f
+        val cols = Planes.Columns(s.w, w, p.u0, p.du)
+        val glow = s.glow; val hal = s.hal
         Par.rows(h) { y0, y1 ->
-            val sm = Planes.Sampler(s.w, s.h)
+            val at = cols.at; val fr = cols.f; val n = s.w + 1
+            val lr = FloatArray(n); val lg = FloatArray(n); val lb = FloatArray(n); val lh = FloatArray(n)
             for (yy in y0 until y1) {
-                sm.row(p.v0 + (yy + 0.5f) * p.dv)
+                val pv = p.v0 + (yy + 0.5f) * p.dv
+                if (glow != null) { Planes.line(glow[0], s.w, s.h, pv, lr); Planes.line(glow[1], s.w, s.h, pv, lg); Planes.line(glow[2], s.w, s.h, pv, lb) }
+                if (hal != null) Planes.line(hal, s.w, s.h, pv, lh)
                 var i = yy * w
                 for (x in 0 until w) {
-                    val c = px[i]
-                    sm.col(p.u0 + (x + 0.5f) * p.du)
+                    val c = px[i]; val j = at[x]; val f = fr[x]
                     var r = ((c ushr 16) and 255) / 255f; var gg = ((c ushr 8) and 255) / 255f; var b = (c and 255) / 255f
-                    s.glow?.let { m ->
-                        r = 1f - (1f - r) * (1f - sm.at(m[0]) * gl)
-                        gg = 1f - (1f - gg) * (1f - sm.at(m[1]) * gl)
-                        b = 1f - (1f - b) * (1f - sm.at(m[2]) * gl)
+                    if (glow != null) {
+                        r = 1f - (1f - r) * (1f - (lr[j] + (lr[j + 1] - lr[j]) * f) * gl)
+                        gg = 1f - (1f - gg) * (1f - (lg[j] + (lg[j + 1] - lg[j]) * f) * gl)
+                        b = 1f - (1f - b) * (1f - (lb[j] + (lb[j + 1] - lb[j]) * f) * gl)
                     }
-                    s.hal?.let { m ->
-                        val v = sm.at(m) * ha
+                    if (hal != null) {
+                        val v = (lh[j] + (lh[j + 1] - lh[j]) * f) * ha
                         r = 1f - (1f - r) * (1f - min(v * 0.85f, 1f)); gg = 1f - (1f - gg) * (1f - v * 0.24f); b = 1f - (1f - b) * (1f - v * 0.06f)
                     }
                     px[i] = pack(c, r * 255f, gg * 255f, b * 255f)
@@ -256,30 +266,38 @@ object Develop {
         // Drawn smaller than a grain, several grains share a pixel and average out.
         val per = cells / (p.side * p.scale)
         val amp = gr * 46f / max(1f, per)
+        // Column places are the same for every row: worked out once.
+        val gi = IntArray(w); val gf = FloatArray(w); val vx = FloatArray(w); var g0 = 0; var gn = 0
+        for (x in 0 until w) {
+            val u = p.u0 + (x + 0.5f) * p.du; val ux = (u - 0.5f) * 2f; vx[x] = ux * ux
+            val gx = u * cx; val ix = kotlin.math.floor(gx).toInt(); if (x == 0) g0 = ix
+            gi[x] = ix - g0; gf[x] = gx - ix; gn = gi[x] + 2
+        }
         Par.rows(h) { y0, y1 ->
+            // The grain of one row of cells, already mixed with the row under it.
+            val line = FloatArray(gn)
             for (yy in y0 until y1) {
                 val v = p.v0 + (yy + 0.5f) * p.dv
-                val gy = v * cy; val iy = kotlin.math.floor(gy).toInt(); val fy = gy - iy
+                if (gr > 0f) {
+                    val gy = v * cy; val iy = kotlin.math.floor(gy).toInt(); val fy = gy - iy
+                    for (x in 0 until gn) line[x] = hash(g0 + x, iy) * (1 - fy) + hash(g0 + x, iy + 1) * fy
+                }
                 val vy = (v - 0.5f) * 2f
                 var i = yy * w
                 for (x in 0 until w) {
                     val c = px[i]
                     if (c ushr 24 == 0) { i++; continue }
-                    val u = p.u0 + (x + 0.5f) * p.du
                     var r = ((c ushr 16) and 255).toFloat(); var gg = ((c ushr 8) and 255).toFloat(); var b = (c and 255).toFloat()
                     if (vg != 0f) {
-                        val ux = (u - 0.5f) * 2f
-                        val e = Lut.Eval.smooth(0.18f, 1.9f, ux * ux + vy * vy)
+                        val e = Lut.Eval.smooth(0.18f, 1.9f, vx[x] + vy * vy)
                         if (vg < 0) { val k = 1f + vg * 0.92f * e; r *= k; gg *= k; b *= k }
                         else { val k = vg * 0.85f * e; r += (255f - r) * k; gg += (255f - gg) * k; b += (255f - b) * k }
                     }
                     if (gr > 0f) {
-                        val gx = u * cx; val ix = kotlin.math.floor(gx).toInt(); val fx = gx - ix
-                        val n0 = hash(ix, iy) * (1 - fx) + hash(ix + 1, iy) * fx
-                        val n1 = hash(ix, iy + 1) * (1 - fx) + hash(ix + 1, iy + 1) * fx
+                        val j = gi[x]
                         val y = (r * 0.299f + gg * 0.587f + b * 0.114f) / 255f
                         // Film shows its grain in the midtones, least in clean white and deep black.
-                        val z = (n0 * (1 - fy) + n1 * fy) * amp * (0.30f + 2.8f * y * (1f - y))
+                        val z = (line[j] + (line[j + 1] - line[j]) * gf[x]) * amp * (0.30f + 2.8f * y * (1f - y))
                         r += z; gg += z; b += z
                     }
                     px[i] = pack(c, r, gg, b)

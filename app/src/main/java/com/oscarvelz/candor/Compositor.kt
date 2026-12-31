@@ -96,6 +96,8 @@ object Compositor {
             out.setPixels(px, (y - a) * w, w, 0, y, w, n)
             y += n
         }
+        // Nothing on top of a solid photo can make a hole in it.
+        if (!s.base.hasAlpha() && s.baseMask == null && s.basePlace == null) out.setHasAlpha(false)
         val c = Canvas(out)
         for (t in s.texts) Texts.draw(c, t, w, h)
         return out

@@ -1,5 +1,6 @@
 package com.oscarvelz.candor
 
+import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -202,8 +203,9 @@ object Ai {
         for (v in hole) maskBuf.put(if (v) 0 else 255.toByte())
         maskBuf.rewind()
         val sess = session(ctx, Pack.MIGAN)
-        val imgT = OnnxTensor.createTensor(ort(), imgBuf, longArrayOf(1, 3, work.toLong(), work.toLong()))
-        val maskT = OnnxTensor.createTensor(ort(), maskBuf, longArrayOf(1, 1, work.toLong(), work.toLong()))
+        // Named as unsigned bytes: left to itself the binding says signed, and the model refuses the run.
+        val imgT = OnnxTensor.createTensor(ort(), imgBuf, longArrayOf(1, 3, work.toLong(), work.toLong()), OnnxJavaType.UINT8)
+        val maskT = OnnxTensor.createTensor(ort(), maskBuf, longArrayOf(1, 1, work.toLong(), work.toLong()), OnnxJavaType.UINT8)
         val filled = imgT.use { maskT.use {
             sess.run(mapOf("image" to imgT, "mask" to maskT)).use { res ->
                 val buf = (res.get("result").get() as OnnxTensor).byteBuffer

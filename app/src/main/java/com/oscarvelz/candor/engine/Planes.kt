@@ -93,6 +93,30 @@ object Planes {
 
     fun luma(c: Int): Float = (((c ushr 16) and 255) * 0.299f + ((c ushr 8) and 255) * 0.587f + (c and 255) * 0.114f) / 255f
 
+    /**
+     * Bilinear sampling of low-resolution planes along output rows. The
+     * vertical step is done once per row, on the small plane, and the
+     * column of every output pixel is worked out once per block: what is
+     * left per pixel is a single step between two neighbours.
+     */
+    class Columns(sw: Int, w: Int, u0: Float, du: Float) {
+        val at = IntArray(w); val f = FloatArray(w)
+        init {
+            for (x in 0 until w) {
+                val u = ((u0 + (x + 0.5f) * du) * sw - 0.5f).coerceIn(0f, sw - 1f)
+                val i = min(u.toInt(), max(sw - 2, 0)); at[x] = i; f[x] = u - i
+            }
+        }
+    }
+
+    /** One output row of plane [p], still at the plane's own width (plus one, so the last step has a neighbour). */
+    fun line(p: FloatArray, sw: Int, sh: Int, v: Float, out: FloatArray) {
+        val y = (v * sh - 0.5f).coerceIn(0f, sh - 1f); val y0 = min(y.toInt(), max(sh - 2, 0))
+        val a = y0 * sw; val b = min(y0 + 1, sh - 1) * sw; val f = y - y0
+        for (x in 0 until sw) { val q = p[a + x]; out[x] = q + (p[b + x] - q) * f }
+        out[sw] = out[sw - 1]
+    }
+
     /** Bilinear sampling of one output row from a low-resolution plane. */
     class Sampler(private val w: Int, private val h: Int) {
         private var ya = 0; private var yb = 0; private var fy = 0f

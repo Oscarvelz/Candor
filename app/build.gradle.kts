@@ -34,6 +34,10 @@ android {
     }
     buildTypes {
         release { isMinifyEnabled = false }
+        // The build people install. Android runs a debuggable app without most
+        // of its speed work, so image code came out several times slower.
+        // Same key, so it still installs over the version before it.
+        debug { isDebuggable = false }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

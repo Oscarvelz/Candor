@@ -84,7 +84,7 @@ object Looks {
 
         // Mono: grey made by choosing how bright each colour becomes.
         look("silver", "Silver", "Mono", P.CONTRAST to 14, P.HIGHLIGHTS to -20, P.SHADOWS to 10, P.CLARITY to 12) { mono(orange = 14, yellow = 10, blue = -20, aqua = -10) },
-        look("redfilter", "Red filter", "Mono", P.CONTRAST to 26, P.CLARITY to 24, P.GRAIN to 14, P.VIGNETTE to -16) { mono(red = 50, orange = 40, yellow = 24, green = -20, aqua = -70, blue = -90) },
+        look("redfilter", "Red filter", "Mono", P.CONTRAST to 26, P.CLARITY to 24, P.DENOISE to 28, P.GRAIN to 16, P.VIGNETTE to -16) { mono(red = 50, orange = 40, yellow = 24, green = -20, aqua = -70, blue = -90) },
         look("charcoal", "Charcoal", "Mono", P.CONTRAST to 38, P.BLACKS to -34, P.HIGHLIGHTS to -10, P.GRAIN to 34, P.CLARITY to 18) { mono(orange = 8, blue = -30) },
         look("platinum", "Platinum", "Mono", P.FADE to 30, P.SHADOWS to 16, P.HIGHLIGHTS to -16, P.HI_HUE to 85, P.HI_SAT to 16, P.SH_HUE to 60, P.SH_SAT to 14, P.GRAIN to 12) { mono(orange = 16, yellow = 10) },
         look("selenium", "Selenium", "Mono", P.CONTRAST to 22, P.SH_HUE to 315, P.SH_SAT to 22, P.MID_HUE to 320, P.MID_SAT to 8, P.GRAIN to 16) { mono(orange = 10, green = 8, blue = -24) }

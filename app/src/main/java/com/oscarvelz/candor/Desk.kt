@@ -82,6 +82,13 @@ abstract class Desk : Activity() {
         setContentView(frame)
     }
 
+    /** Some panels need more room than others: the curve is drawn by hand. */
+    protected fun panelRoom(weight: Float = 1f) {
+        val lp = panelScroll.layoutParams as? LinearLayout.LayoutParams ?: return
+        if (wide || lp.weight == weight) return
+        lp.weight = weight; panelScroll.layoutParams = lp
+    }
+
     private fun progress(): View {
         progressWrap = FrameLayout(this).apply { setBackgroundColor(Pal.scrim); visibility = View.GONE; isClickable = true }
         val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; background = cardBg(Pal.card, Pal.border, 20); padAll(28, 22, 28, 18); minimumWidth = dp(200) }
@@ -116,7 +123,7 @@ abstract class Desk : Activity() {
                 bad?.let { e ->
                     onFail()
                     if (!isFinishing) AlertDialog.Builder(this).setTitle("$label failed")
-                        .setMessage(if (e is OutOfMemoryError) "The phone ran out of memory for this photo. Try a smaller crop, or close other apps." else (e.message ?: e.toString()))
+                        .setMessage(if (e is OutOfMemoryError) "The phone ran out of memory for this photo. Try a smaller crop, or close other apps." else "Nothing was changed: your photo is as it was.\n\nWhat the phone answered: ${e.message ?: e.toString()}")
                         .setPositiveButton("OK", null).show()
                 }
             }
