@@ -33,6 +33,7 @@ import com.oscarvelz.candor.engine.By
 import com.oscarvelz.candor.engine.Guide
 import com.oscarvelz.candor.engine.MaskSet
 import com.oscarvelz.candor.engine.Part
+import com.oscarvelz.candor.engine.Placing
 import com.oscarvelz.candor.engine.Plate
 import com.oscarvelz.candor.engine.Stroker
 
@@ -70,6 +71,15 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     val layers = mutableListOf<TLayer>()
     var selectedPLayer: Int = -1
     var selectedLayer: Int = -1
+    /** More layers picked beside the selected one, by id. */
+    val picked = LinkedHashSet<Long>()
+
+    /** Everything that moves with layer [l]: its group and what is picked beside it. */
+    fun together(l: PLayer): List<PLayer> = pLayers.filter { it.kind == Kind.PHOTO && !it.locked && (it === l || (l.group != 0L && it.group == l.group) || (pLayers.getOrNull(selectedPLayer) === l && (it.id in picked || (it.group != 0L && pLayers.any { p -> p.id in picked && p.group == it.group })))) }
+
+    /** Move, turn and grow a set around a point. */
+    fun carry(set: List<PLayer>, dx: Float, dy: Float, k: Float = 1f, turn: Float = 0f, px: Float = 0f, py: Float = 0f) { val a = Math.toRadians(turn.toDouble()); val c = cos(a).toFloat(); val s = sin(a).toFloat()
+        for (l in set) { val x = (l.cx - px) * k; val y = (l.cy - py) * k; l.cx = px + x * c - y * s + dx; l.cy = py + x * s + y * c + dy; l.scale *= k; l.rotation += turn } }
 
     var showOriginal: Boolean = false
         set(v) { field = v; invalidate() }
@@ -339,6 +349,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
         if (l.kind != Kind.PHOTO || layerBrush != 0) return
         val w = l.lw.toFloat(); val h = l.lh.toFloat()
         val q = listOf(l.toBase(0f, 0f), l.toBase(w, 0f), l.toBase(w, h), l.toBase(0f, h))
+        for (o in together(l)) if (o !== l) { line.color = Pal.accent; line.alpha = 150; line.strokeWidth = context.dpf(1f); line.pathEffect = null; val c = listOf(o.toBase(0f, 0f), o.toBase(o.lw.toFloat(), 0f), o.toBase(o.lw.toFloat(), o.lh.toFloat()), o.toBase(0f, o.lh.toFloat())); for (i in c.indices) { val a = c[i]; val b = c[(i + 1) % 4]; canvas.drawLine(toViewX(a.x), toViewY(a.y), toViewX(b.x), toViewY(b.y), line) }; line.alpha = 255 }
         line.color = if (l.locked) Pal.textDisabled else Pal.accent; line.strokeWidth = context.dpf(1.2f)
         line.pathEffect = DashPathEffect(floatArrayOf(9f, 7f), 0f)
         for (i in q.indices) { val a = q[i]; val b = q[(i + 1) % 4]; canvas.drawLine(toViewX(a.x), toViewY(a.y), toViewX(b.x), toViewY(b.y), line) }
@@ -497,8 +508,8 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
         if (turn > 180) turn -= 360; if (turn < -180) turn += 360
         if (pinchLayer) {
             val l = pLayers[selectedPLayer]
-            l.scale = (pk0 * d / pd0).coerceIn(0.02f, 20f); l.rotation = catchAngle(pr0 + turn)
-            l.cx += (mx - pmx) / vk; l.cy += (my - pmy) / vk
+            val k = (pk0 * d / pd0).coerceIn(0.02f, 20f) / l.scale
+            carry(together(l).ifEmpty { listOf(l) }, (mx - pmx) / vk, (my - pmy) / vk, k, catchAngle(pr0 + turn) - l.rotation, l.cx, l.cy)
             pmx = mx; pmy = my; refresh(true)
         } else if (mode == EditMode.MOVE) {
             moveScale = (pk0 * d / pd0).coerceIn(0.1f, 6f); moveRot = catchAngle(pr0 + turn)
@@ -513,9 +524,11 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     private fun endPinch() { if (pinchLayer) { finish(true); onLayerTransform?.invoke() } else if (mode == EditMode.MOVE) onMoveChanged?.invoke(); refresh() }
 
     /** Level and upright have a small pull, so a straight layer is easy to get back to. */
+    private var caught: Int? = null
     private fun catchAngle(a0: Float): Float {
         var a = a0 % 360f; if (a > 180) a -= 360; if (a < -180) a += 360
-        for (s in intArrayOf(-180, -90, 0, 90, 180)) if (abs(a - s) < 3f) return s.toFloat()
+        for (s in intArrayOf(-180, -135, -90, -45, 0, 45, 90, 135, 180)) if (abs(a - s) < (if (s % 90 == 0) 3f else 1.8f)) { if (caught != s) { caught = s; performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }; return s.toFloat() }
+        caught = null
         return a
     }
 
@@ -671,7 +684,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
                     if (l.hit(p.x, p.y)) { grab = 1; dragFrom = PointF(l.cx - p.x, l.cy - p.y); return }
                 }
                 val i = pick(p)
-                if (i >= 0) { selectedPLayer = i; onPLayerSelected?.invoke(i); val n = pLayers[i]
+                if (i >= 0) { selectedPLayer = i; picked.clear(); onPLayerSelected?.invoke(i); val n = pLayers[i]
                     if (!n.locked) { grab = 1; dragFrom = PointF(n.cx - p.x, n.cy - p.y) }; invalidate() }
             }
             EditMode.TEXT -> {
@@ -718,13 +731,13 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
                 val l = pLayers.getOrNull(selectedPLayer)
                 if (l != null && grab == 1) {
                     start()
-                    l.cx = snap(p.x + dragFrom.x, b.width.toFloat(), l, true); l.cy = snap(p.y + dragFrom.y, b.height.toFloat(), l, false)
+                    val set = together(l).ifEmpty { listOf(l) }; val (dx, dy) = snapMove(set, p.x + dragFrom.x - l.cx, p.y + dragFrom.y - l.cy, b); carry(set, dx, dy)
                     refresh(true)
                 } else if (l != null && grab == 2) {
                     start()
                     val cx = toViewX(l.cx); val cy = toViewY(l.cy)
-                    l.scale = (pk0 * hypot(e.x - cx, e.y - cy) / pd0).coerceIn(0.02f, 20f)
-                    l.rotation = catchAngle(pr0 + Math.toDegrees((atan2(e.y - cy, e.x - cx) - pa0).toDouble()).toFloat())
+                    val k = (pk0 * hypot(e.x - cx, e.y - cy) / pd0).coerceIn(0.02f, 20f) / l.scale; val turn = catchAngle(pr0 + Math.toDegrees((atan2(e.y - cy, e.x - cx) - pa0).toDouble()).toFloat()) - l.rotation
+                    carry(together(l).ifEmpty { listOf(l) }, 0f, 0f, k, turn, l.cx, l.cy)
                     refresh(true)
                 } else pan(e, b)
             }
@@ -780,12 +793,12 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     }
 
     /** Pull to the picture's middle and edges, with a line and a tick of the motor when it catches. */
-    private fun snap(v: Float, size: Float, l: PLayer, x: Boolean): Float {
-        val a = Math.toRadians(l.rotation.toDouble()); val w = l.lw * l.scale / 2; val h = l.lh * l.scale / 2
-        val half = if (x) abs(cos(a)).toFloat() * w + abs(sin(a)).toFloat() * h else abs(sin(a)).toFloat() * w + abs(cos(a)).toFloat() * h
-        val reach = context.dpf(7f) / vk
-        for ((at, guide) in listOf(size / 2 to size / 2, half to 0f, size - half to size)) if (abs(v - at) < reach) { hold(x, guide); return at }
-        hold(x, null); return v
+    /** Edges and middle of what moves are caught by the photo's edges and middle, and by the other layers'. */
+    private fun snapMove(set: List<PLayer>, dx: Float, dy: Float, b: Bitmap): Pair<Float, Float> {
+        val f = set.map { it.frame() }.reduce { x, y -> x.and(y) }; val rest = pLayers.filter { it.kind == Kind.PHOTO && it.visible && it !in set }.map { it.frame() }; val reach = context.dpf(7f) / vk
+        val xs = (listOf(0f, b.width / 2f, b.width.toFloat()) + rest.flatMap { listOf(it.l, it.cx, it.r) }).toFloatArray(); val ys = (listOf(0f, b.height / 2f, b.height.toFloat()) + rest.flatMap { listOf(it.t, it.cy, it.b) }).toFloatArray()
+        val x = Placing.catch(floatArrayOf(f.l + dx, f.cx + dx, f.r + dx), xs, reach); val y = Placing.catch(floatArrayOf(f.t + dy, f.cy + dy, f.b + dy), ys, reach)
+        hold(true, x?.second); hold(false, y?.second); return dx + (x?.first ?: 0f) to dy + (y?.first ?: 0f)
     }
 
     private fun near(v: Float, size: Float, x: Boolean): Float =

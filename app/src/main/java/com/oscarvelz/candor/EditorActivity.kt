@@ -34,9 +34,12 @@ import com.oscarvelz.candor.engine.Looks
 import com.oscarvelz.candor.engine.MaskSet
 import com.oscarvelz.candor.engine.Mode
 import com.oscarvelz.candor.engine.P
+import com.oscarvelz.candor.engine.Frame4
 import com.oscarvelz.candor.engine.Part
+import com.oscarvelz.candor.engine.Placing
 import com.oscarvelz.candor.engine.Planes
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -262,7 +265,7 @@ class EditorActivity : Desk() {
             "remove" -> view.clearMask()
             "move" -> { view.moveScale = 1f; view.moveDx = 0f; view.moveDy = 0f; view.moveRot = 0f; view.moveGround = null }
             "crop" -> { folded?.let { show(it) }; view.cropAngle = 0f; view.cropRatio = null; view.image?.let { view.cropRect = RectF(0f, 0f, it.width.toFloat(), it.height.toFloat()) } }
-            "layers" -> view.layerBrush = 0
+            "layers" -> { view.layerBrush = 0; several = false; view.picked.clear() }
             "export" -> { outRun++; pressed = null }
         }
     }
@@ -671,18 +674,59 @@ class EditorActivity : Desk() {
     private fun placeTab(l: PLayer, change: (() -> Unit) -> Unit) {
         val i = view.selectedPLayer; val b = view.image!!
         if (l.kind == Kind.PHOTO) {
-            section("Place")
-            slide("Rotate", -180, 180, Math.round(l.rotation).let { var a = it % 360; if (a > 180) a -= 360; if (a < -180) a += 360; a }, 0, fmt = { "$it°" }, onStart = { pushHistory() }, onDone = { touched(); view.refresh() }) { l.rotation = it.toFloat(); view.refresh(true) }
-            row(btn("Center") { change { l.cx = b.width / 2f; l.cy = b.height / 2f } },
-                btn("Fit") { change { l.rotation = 0f; l.scale = min(b.width / l.lw.toFloat(), b.height / l.lh.toFloat()); l.cx = b.width / 2f; l.cy = b.height / 2f } },
-                btn("Fill") { change { l.rotation = 0f; l.scale = max(b.width / l.lw.toFloat(), b.height / l.lh.toFloat()); l.cx = b.width / 2f; l.cy = b.height / 2f } })
-            row(btn("Flip") { change { l.flipH = !l.flipH } }, btn(if (l.locked) "Unlock" else "Lock") { change { l.locked = !l.locked } }, btn("Duplicate") { if (!full()) change { addLayer(l.twin().apply { cx += b.width * 0.03f; cy += b.width * 0.03f }) } })
+            val set = view.together(l).ifEmpty { listOf(l) }; val f = l.frame()
+            fun put(dx: Float, dy: Float, k: Float = 1f, turn: Float = 0f) = change { view.carry(set, dx, dy, k, turn, l.cx, l.cy) }
+            fun n(v: Float) = if (abs(v - Math.round(v)) < 0.05f) "${Math.round(v)}" else String.format(java.util.Locale.US, "%.1f", v)
+            fun num(name: String, v: Float, unit: String = "", set: (Float) -> Unit) = btn("$name ${n(v)}$unit") { ask("$name$unit", n(v)) { t -> t.replace(',', '.').toFloatOrNull()?.let(set) ?: toast("Type a number") } }.apply { textSize = 12.5f; padAll(3, 11, 3, 11) }
+            section(if (set.size > 1) "Exact place, ${set.size} layers together" else "Exact place")
+            row(num("Left", f.l) { put(it - f.l, 0f) }, num("Top", f.t) { put(0f, it - f.t) }, num("Width", l.lw * l.scale) { if (it >= 2) put(0f, 0f, it / (l.lw * l.scale)) else toast("Two pixels is the least") }, num("Turn", tidyAngle(l.rotation), "°") { put(0f, 0f, 1f, it - l.rotation) })
+            // One pixel, or a tenth of a degree, at a time; held down, faster and faster.
+            iconRow(listOf(R.drawable.ic_go_left to "Left one pixel", R.drawable.ic_go_up to "Up one pixel", R.drawable.ic_go_down to "Down one pixel", R.drawable.ic_go_right to "Right one pixel", R.drawable.ic_turn_left to "Turn left a little", R.drawable.ic_turn_right to "Turn right a little"), true) { i, step ->
+                when (i) { 0 -> view.carry(set, -step, 0f); 1 -> view.carry(set, 0f, -step); 2 -> view.carry(set, 0f, step); 3 -> view.carry(set, step, 0f); 4 -> view.carry(set, 0f, 0f, 1f, -step / 10, l.cx, l.cy); else -> view.carry(set, 0f, 0f, 1f, step / 10, l.cx, l.cy) } }
+            section(if (set.size > 1) "Align to each other" else "Align to the photo")
+            val sides = Placing.Side.values(); val icons = listOf(R.drawable.ic_al_left, R.drawable.ic_al_middle, R.drawable.ic_al_right, R.drawable.ic_al_top, R.drawable.ic_al_center, R.drawable.ic_al_bottom); val says = listOf("Left edges", "Middles", "Right edges", "Top edges", "Centers", "Bottom edges")
+            fun moved(d: List<Pair<Float, Float>>) = change { set.forEachIndexed { k, x -> x.cx += d[k].first; x.cy += d[k].second } }
+            val fs = set.map { it.frame() }; val to = if (set.size > 1) fs.reduce { x, y -> x.and(y) } else Frame4(0f, 0f, b.width.toFloat(), b.height.toFloat())
+            iconRow(icons.zip(says)) { i, _ -> moved(Placing.align(fs, to, sides[i])) }
+            if (set.size > 2) iconRow(listOf(R.drawable.ic_sp_across to "Even gaps across", R.drawable.ic_sp_down to "Even gaps down")) { i, _ -> moved(Placing.spread(fs, i == 0)) }
+            section("Several layers")
+            row(btn(if (several) "Done picking" else "Pick more") { several = !several; if (several) toast("Tap other layers in the column"); showLayersPanel() },
+                *(if (l.group != 0L) arrayOf<View>(btn("Ungroup") { change { val g = l.group; view.pLayers.forEach { if (it.group == g) it.group = 0 }; view.picked.clear() } }) else if (set.size > 1) arrayOf<View>(btn("Group") { change { val g = System.nanoTime(); set.forEach { it.group = g }; view.picked.clear(); several = false } }) else emptyArray()))
+            section("Size")
+            row(btn("Fit") { change { l.rotation = 0f; l.scale = min(b.width / l.lw.toFloat(), b.height / l.lh.toFloat()); l.cx = b.width / 2f; l.cy = b.height / 2f } },
+                btn("Fill") { change { l.rotation = 0f; l.scale = max(b.width / l.lw.toFloat(), b.height / l.lh.toFloat()); l.cx = b.width / 2f; l.cy = b.height / 2f } },
+                btn("Real pixels") { change { l.scale = 1f } }, btn("Flip") { change { l.flipH = !l.flipH } })
         }
         section("Order")
-        row(btn("Down") { if (i > 0) change { view.pLayers.add(i - 1, view.pLayers.removeAt(i)); view.selectedPLayer = i - 1 } },
-            btn("Up") { if (i < view.pLayers.lastIndex) change { view.pLayers.add(i + 1, view.pLayers.removeAt(i)); view.selectedPLayer = i + 1 } },
+        fun moveTo(t: Int) { if (t != i && t in view.pLayers.indices) change { view.pLayers.add(t, view.pLayers.removeAt(i)); view.selectedPLayer = t } }
+        row(btn("To bottom") { moveTo(0) }, btn("Down") { moveTo(i - 1) }, btn("Up") { moveTo(i + 1) }, btn("To top") { moveTo(view.pLayers.lastIndex) })
+        row(btn("Duplicate") { if (!full()) change { addLayer(l.twin().apply { if (kind == Kind.PHOTO) { cx += b.width * 0.03f; cy += b.width * 0.03f } }) } }, btn(if (l.locked) "Unlock" else "Lock") { change { l.locked = !l.locked } },
             btn("Delete") { change { view.pLayers.removeAt(i); view.selectedPLayer = min(i, view.pLayers.lastIndex) }; toast("${l.name} removed. Undo brings it back.") })
-        row(btn("Flatten up to here") { flatten(i) }, *(if (l.kind != Kind.PHOTO) arrayOf<View>(btn("Duplicate") { if (!full()) change { addLayer(l.twin()) } }) else emptyArray()))
+        row(btn("Flatten up to here") { flatten(i) })
+    }
+
+    /** Layers in the column are being picked beside the selected one. */
+    private var several = false
+
+    private fun tidyAngle(a0: Float): Float { var a = a0 % 360; if (a > 180) a -= 360; if (a <= -180) a += 360; return a }
+
+    /** A row of small picture buttons. With [again], holding one repeats it, ten times as far after a while; one hold is one step of the history. */
+    private fun iconRow(what: List<Pair<Int, String>>, again: Boolean = false, act: (Int, Float) -> Unit) {
+        val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        what.forEachIndexed { i, (icon, says) ->
+            val v = ImageView(this).apply { setImageDrawable(resources.getDrawable(icon, theme)); setColorFilter(Pal.text); contentDescription = says; background = pressBg(Pal.card, Pal.borderQuiet, 12); padAll(9, 9, 9, 9); isClickable = true; isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply { if (i < what.lastIndex) rightMargin = dp(6) } }
+            if (!again) v.setOnClickListener { act(i, 1f) } else {
+                var n = 0; var began = false
+                fun go(step: Float) { if (!began) { began = true; pushHistory("Nudge") }; act(i, step); view.refresh(true) }
+                val tick = object : Runnable { override fun run() { n++; go(if (n > 14) 10f else 1f); v.postDelayed(this, 60) } }
+                v.setOnTouchListener { _, e -> when (e.actionMasked) { MotionEvent.ACTION_DOWN -> { v.isPressed = true; n = 0; began = false; panelScroll.requestDisallowInterceptTouchEvent(true); v.postDelayed(tick, 380) }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { v.isPressed = false; v.removeCallbacks(tick); if (e.actionMasked == MotionEvent.ACTION_UP && n == 0) v.performClick(); if (began) { touched(); view.refresh(); v.post { showLayersPanel() } } } }; true }
+                v.setOnClickListener { go(1f); touched(); view.refresh(); v.post { showLayersPanel() } }
+            }
+            r.addView(v)
+        }
+        put(r, 8)
     }
 
     /** Press the photo and every layer up to [upTo] into one picture. */
@@ -710,8 +754,9 @@ class EditorActivity : Desk() {
         val jobs = ArrayList<Pair<ImageView, PLayer>>()
         for (i in view.pLayers.indices.reversed()) {
             val l = view.pLayers[i]
-            val item = stripItem((if (l.clip) "↳ " else "") + l.name, view.selectedPLayer == i, l.visible) {
-                if (view.selectedPLayer != i) { view.selectedPLayer = i; view.layerBrush = 0 }; view.refresh(); showLayersPanel() }
+            val item = stripItem((if (l.clip) "↳ " else "") + l.name, view.selectedPLayer == i || l.id in view.picked, l.visible) {
+                if (several && view.selectedPLayer in view.pLayers.indices && view.selectedPLayer != i) { if (!view.picked.remove(l.id)) view.picked.add(l.id) }
+                else if (view.selectedPLayer != i) { view.selectedPLayer = i; view.layerBrush = 0; view.picked.clear() }; view.refresh(); showLayersPanel() }
             jobs.add(item.getChildAt(0) as ImageView to l.snap())
             makeDraggable(item, i); strip.addView(item)
         }

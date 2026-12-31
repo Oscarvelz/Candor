@@ -392,4 +392,13 @@ class EngineTest {
     @Test fun quickLabIsTrue() { val r = java.util.Random(1); val a = FloatArray(3); val b = FloatArray(3); var w = 0f
         repeat(200000) { val x = r.nextFloat(); val y = r.nextFloat(); val z = r.nextFloat() * (if (it % 3 == 0) .05f else 1f); Guide.lab(x, y, z, a); b[0] = Col.toLin(x); b[1] = Col.toLin(y); b[2] = Col.toLin(z); Col.linToLab(b); for (k in 0..2) w = max(w, abs(a[k] - b[k])) }
         println("quick color reading, worst error ${"%.5f".format(w)}"); assertTrue(w < 0.002f) }
+
+    @Test fun thingsStandExactly() {
+        val f = listOf(Placing.frame(100f, 50f, 60f, 20f, 0f), Placing.frame(300f, 200f, 60f, 20f, 90f), Placing.frame(520f, 90f, 100f, 100f, 45f)); assertEquals(290f, f[1].l, 1e-3f); assertEquals(170f, f[1].t, 1e-3f); assertEquals(141.42f, f[2].w, .01f)
+        fun after(d: List<Pair<Float, Float>>) = f.mapIndexed { i, x -> Frame4(x.l + d[i].first, x.t + d[i].second, x.r + d[i].first, x.b + d[i].second) }
+        val all = f.reduce { a, b -> a.and(b) }
+        for (s in Placing.Side.values()) { val g = after(Placing.align(f, all, s)); val v = g.map { when (s) { Placing.Side.LEFT -> it.l; Placing.Side.MIDDLE -> it.cx; Placing.Side.RIGHT -> it.r; Placing.Side.TOP -> it.t; Placing.Side.CENTER -> it.cy; Placing.Side.BOTTOM -> it.b } }; assertEquals(v[0], v[1], 1e-2f); assertEquals(v[1], v[2], 1e-2f) }
+        val h = after(Placing.spread(f, true)); assertEquals(h[1].l - h[0].r, h[2].l - h[1].r, 1e-2f); assertEquals(f[0].l, h[0].l, 1e-3f); assertEquals(f[2].r, h[2].r, 1e-2f)
+        assertEquals(-3f to 100f, Placing.catch(floatArrayOf(103f, 150f, 210f), floatArrayOf(0f, 100f, 204f), 7f)); assertNull(Placing.catch(floatArrayOf(50f), floatArrayOf(100f), 7f))
+    }
 }

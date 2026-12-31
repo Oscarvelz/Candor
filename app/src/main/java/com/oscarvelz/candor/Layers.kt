@@ -64,12 +64,14 @@ class PLayer(
     val lw: Int = bitmap.width, val lh: Int = bitmap.height,
     private val cache: LayerCache = LayerCache(),
     /** Which part of the picture an adjustment or a fill touches, or null for all of it. */
-    var mask: com.oscarvelz.candor.engine.MaskSet? = null
+    var mask: com.oscarvelz.candor.engine.MaskSet? = null,
+    /** Layers with the same number here move, turn and grow together; 0 stands alone. */
+    var group: Long = 0L
 ) {
     /** The same layer for the history or the render thread: numbers copied, pixels shared. */
     fun snap(shareCache: Boolean = true): PLayer = PLayer(id, name, bitmap, srcBitmap, alphaMask, cx, cy, scale, rotation,
         opacity, visible, flipH, feather, shadow, bright, contrast, sat, kind, mode, clip, locked, grade?.copy(), lookId,
-        fill, shadowBlur, shadowDist, outline, outlineColor, lw, lh, if (shareCache) cache else LayerCache(), mask)
+        fill, shadowBlur, shadowDist, outline, outlineColor, lw, lh, if (shareCache) cache else LayerCache(), mask, group)
 
     fun twin(): PLayer = PLayer(System.nanoTime(), "$name copy", bitmap, srcBitmap, alphaMask, cx, cy, scale, rotation,
         opacity, visible, flipH, feather, shadow, bright, contrast, sat, kind, mode, clip, false, grade?.copy(), lookId,
@@ -97,6 +99,9 @@ class PLayer(
     fun pieces(): PLayer { val a = alphaMask
         if (kind != Kind.PHOTO && a != null) { mask = com.oscarvelz.candor.engine.MaskSet(listOf(com.oscarvelz.candor.engine.Part(com.oscarvelz.candor.engine.By.BRUSH, p = floatArrayOf(feather.toFloat()), plate = plateOf(a)))); alphaMask = null; feather = 0 }
         return this }
+
+    /** The upright frame around the layer, in picture pixels. */
+    fun frame() = com.oscarvelz.candor.engine.Placing.frame(cx, cy, lw * scale, lh * scale, rotation)
 
     /** Layer-local px (centred) -> base-image px. */
     fun matrix(): Matrix = Matrix().apply {
