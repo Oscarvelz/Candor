@@ -388,7 +388,7 @@ class DeviceTest {
         count(a, "Looks", a.view)
         ui { a.selectTool("adjust") }; count(a, "Adjust", a.view)
         press(a, "History"); shot("12-history"); count(a, "History", a.view); press(a, "Opened"); settle(a); ui { assertEquals(0, a.view.pLayers.size) }; press(a, "Shadows"); settle(a); ui { assertEquals(2, a.view.pLayers.size) }
-        press(a, "Save"); until("the file size") { find(a.window.decorView, "The file will be", true) != null }; shot("13-save"); count(a, "Save", a.view); press(a, "More"); SystemClock.sleep(600); shot("14-save-more"); count(a, "Save, more", a.view)
+        press(a, "Save"); until("the file size") { find(a.window.decorView, "The file will be", true) != null }; shot("13-save"); count(a, "Save", a.view); press(a, "Details, border, signature"); SystemClock.sleep(600); ui { find(a.window.decorView, "White")!!.let { it.requestRectangleOnScreen(android.graphics.Rect(0, 0, it.width, it.height * 3), true) } }; SystemClock.sleep(300); shot("14-save-more"); count(a, "Save, more", a.view)
         press(a, "White"); SystemClock.sleep(900); ui { a.finish() }
     }
 
@@ -503,7 +503,8 @@ class DeviceTest {
         val w = Exports.finish(b, Out(Photos.Format.PNG, 1080, 95, Out.KEEP, 1, 6, "Candor test")); assertEquals(Color.WHITE, w.getPixel(5, 5)); assertEquals(1080, w.height); keep(w, "export-border-signature")
         // Color detail in JPEG: thin red and blue lines.
         val c = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888); for (y in 0 until 400) for (x in 0 until 400) c.setPixel(x, y, if (x % 2 == 0) Color.rgb(200, 60, 60) else Color.rgb(60, 60, 200))
-        for (q in listOf(95, 100)) say("JPEG $q on one-pixel red and blue lines, average error ${"%.1f".format(mean(c, BitmapFactory.decodeFile(jpeg("lines.jpg", c, q).absolutePath)))} levels")
+        for (q in listOf(95, 100)) { val f = File(app.cacheDir, "own.jpg"); f.outputStream().use { Photos.encode(c, Photos.Format.JPEG, q, it) }; val own = mean(c, BitmapFactory.decodeFile(f.absolutePath)); say("JPEG $q on one-pixel red and blue lines, average error: Android's writer ${"%.1f".format(mean(c, BitmapFactory.decodeFile(jpeg("lines.jpg", c, q).absolutePath)))} levels, Candor's $own"); assertTrue(own < 2) }
+        val w12 = big(4000, 3000); val t0 = SystemClock.elapsedRealtime(); val n0 = Exports.bytes(w12, Out()); val t1 = SystemClock.elapsedRealtime(); val n1 = jpeg("lines.jpg", w12, 95).length(); say("writing a 12 MP JPEG 95: ${t1 - t0} ms and ${n0 / 1000} KB with full color, Android's writer ${SystemClock.elapsedRealtime() - t1} ms and ${n1 / 1000} KB")
     }
 
     @Test fun f2_ownExportLeadsBackToItsDraft() {

@@ -88,11 +88,17 @@ object Photos {
     /** A finished file: where it is, how large, its fingerprint, and whether the details went in. */
     class Saved(val uri: Uri, val bytes: Long, val sha: String, val details: Boolean)
 
-    fun encode(b: Bitmap, format: Format, quality: Int, out: java.io.OutputStream): Boolean = b.compress(when (format) {
-        Format.PNG -> Bitmap.CompressFormat.PNG
-        Format.WEBP -> if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
-        Format.JPEG -> Bitmap.CompressFormat.JPEG
-    }, quality, out)
+    /** From this quality on, a JPEG keeps its color at full detail; below it, size matters more. */
+    const val FULL_COLOR = 90
+
+    fun encode(b: Bitmap, format: Format, quality: Int, out: java.io.OutputStream): Boolean {
+        if (format == Format.JPEG && quality >= FULL_COLOR) { com.oscarvelz.candor.engine.Jpeg.write(b.width, b.height, quality, out) { y, r -> b.getPixels(r, 0, b.width, 0, y, b.width, 1) }; return true }
+        return b.compress(when (format) {
+            Format.PNG -> Bitmap.CompressFormat.PNG
+            Format.WEBP -> if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+            Format.JPEG -> Bitmap.CompressFormat.JPEG
+        }, quality, out)
+    }
 
     /** Write to Pictures/Candor. Returns null, and leaves nothing behind, when it could not be written whole. */
     fun save(ctx: Context, b: Bitmap, name: String, format: Format, quality: Int = 95, details: Details? = null): Saved? {

@@ -152,7 +152,7 @@ class EditorActivity : Desk() {
     // ---------- UI ----------
 
     private fun buildUi() {
-        val top = topBar("Candor") { exitEditor() }
+        val top = topBar("") { exitEditor() }
         // Button families: History is one card; Before is its own; Save stands alone.
         val hist = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; background = cardBg(Pal.sunken, Pal.borderQuiet, 14); padAll(3, 3, 3, 3)
@@ -1103,20 +1103,19 @@ class EditorActivity : Desk() {
         val o = outNow ?: out0.let { if (clear && it.format == Photos.Format.JPEG) it.copy(format = Photos.Format.PNG) else it }.also { outNow = it }
         fun set(n: Out) { outNow = n; showExportPanel() }
         val (w, h) = o.size(b.width, b.height)
-        panelStart("Save", null, headBtn(if (outMore) "Less" else "More") { outMore = !outMore; showExportPanel() })
-        val go = btn("Save $w x $h", true) { export(o) }
-        row(go)
-        val size = TextView(this).apply { tSecondary(); textSize = 12.5f; text = "Working out the file size" }
-        put(size, 6)
-        section("Size")
-        val side = max(b.width, b.height)
-        val sizes = (listOf(0 to "Full") + listOf(3840 to "4K", 2048 to "2048", 1440 to "1440", 1080 to "1080").filter { it.first < side } + (if (o.side != 0 && o.side !in listOf(3840, 2048, 1440, 1080)) listOf(o.side to "${o.side}") else emptyList()) + listOf(-1 to "Other"))
-        pickStrip(sizes, if (o.side >= side) 0 else o.side) { x -> if (x >= 0) set(o.copy(side = x)) else ask("Longest side, in pixels", "${min(side, 1600)}") { t -> t.toIntOrNull()?.let { set(o.copy(side = it.coerceIn(64, side))) } ?: toast("Type a number") } }
+        val go = btn("Save $w x $h", true) { export(o) }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)) }
+        panelStart("Save", "Working out the file size", go)
+        val size = panel.getChildAt(1) as TextView
         section("File")
         pickRow(Photos.Format.values().map { it to it.label }, o.format) { set(o.copy(format = it)) }
         if (clear && o.format == Photos.Format.JPEG) note("JPEG cannot be see-through: the empty part will be saved white.")
         if (o.format != Photos.Format.PNG) slide("Quality", 50, 100, o.quality, 95, onDone = { q -> set(outNow!!.copy(quality = q)) }) { outNow = outNow!!.copy(quality = it) }
         else note("PNG keeps every pixel exactly. The file is larger.")
+        section("Size")
+        val side = max(b.width, b.height)
+        val sizes = (listOf(0 to "Full") + listOf(3840 to "4K", 2048 to "2048", 1440 to "1440", 1080 to "1080").filter { it.first < side } + (if (o.side != 0 && o.side !in listOf(3840, 2048, 1440, 1080)) listOf(o.side to "${o.side}") else emptyList()) + listOf(-1 to "Other"))
+        pickStrip(sizes, if (o.side >= side) 0 else o.side) { x -> if (x >= 0) set(o.copy(side = x)) else ask("Longest side, in pixels", "${min(side, 1600)}") { t -> t.toIntOrNull()?.let { set(o.copy(side = it.coerceIn(64, side))) } ?: toast("Type a number") } }
+        if (!outMore) row(btn("Details, border, signature") { outMore = true; showExportPanel() })
         if (outMore) {
             if (Photos.hasDetails(this, source)) { section("Camera details"); pickRow(listOf(Out.KEEP to "Keep", Out.NO_PLACE to "Without the place", Out.NONE to "Remove"), o.details) { set(o.copy(details = it)) } }
             section("Border"); pickRow(listOf(0 to "None", 1 to "White", 2 to "Black"), o.border) { set(o.copy(border = it)) }

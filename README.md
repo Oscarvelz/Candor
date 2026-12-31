@@ -14,6 +14,12 @@ account, no subscription, and no photo ever leaves the phone.
   spacing, corners, shadow and grounds
 - **Batch:** one look, size and format on up to 100 photos at once
 - **Also:** crop and straighten, text, background blur, AI noise cleaning, enlarge 2x and 4x
+- **No loss, however often you edit:** the picked file is kept and every opening
+  starts from it; crops can be reopened; edits run in floating point and are
+  rounded once. Named history steps and versions live in the draft
+- **Export:** format, size, quality with the real file size, camera details kept,
+  without the place, or removed, border, signature. JPEG from quality 90 on keeps
+  its color at full detail
 - Drafts that survive, before and after, full-resolution JPEG, PNG or WebP
 
 The screen and the saved file come out of the same code (`Compositor`), so what

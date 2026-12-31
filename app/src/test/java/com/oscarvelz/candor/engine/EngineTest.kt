@@ -300,4 +300,66 @@ class EngineTest {
         val gentle = FloatArray(w * h) { (it % w) / 239f }; val same = Lens.steps(gentle, w, h)
         for (i in gentle.indices) assertEquals(gentle[i], same[i], 1e-4f)
     }
+
+    // ---------- the JPEG writer ----------
+
+    /** Every size, down to one pixel; read back by a reader that is not ours. */
+    @Test fun jpegKeepsColorDetail() {
+        fun back(w: Int, h: Int, q: Int, p: (Int, Int) -> Int): Pair<java.awt.image.BufferedImage, Int> { val o = java.io.ByteArrayOutputStream(); Jpeg.write(w, h, q, o) { y, r -> for (x in 0 until w) r[x] = p(x, y) }
+            val i = javax.imageio.ImageIO.read(java.io.ByteArrayInputStream(o.toByteArray())); assertEquals(w, i.width); assertEquals(h, i.height); return i to o.size() }
+        fun err(w: Int, h: Int, i: java.awt.image.BufferedImage, p: (Int, Int) -> Int): Double { var s = 0L; for (y in 0 until h) for (x in 0 until w) { val a = p(x, y); val b = i.getRGB(x, y); for (k in intArrayOf(16, 8, 0)) s += Math.abs(((a shr k) and 255) - ((b shr k) and 255)) }; return s / (3.0 * w * h) }
+        for ((w, h) in listOf(1 to 1, 7 to 9, 8 to 8, 17 to 300, 640 to 427)) { val r = java.util.Random(3); val n = IntArray(w * h) { r.nextInt(1 shl 24) }; val p = { x: Int, y: Int -> n[y * w + x] }; val e = err(w, h, back(w, h, 100, p).first, p); assertTrue("noise at 100, $w x $h: $e", e < 1.0) }
+        val lines = { x: Int, _: Int -> if (x % 2 == 0) 0xC83C3C else 0x3C3CC8 }
+        for (q in listOf(50, 95, 100)) { val (i, size) = back(400, 400, q, lines); println("jpeg $q, one-pixel red and blue lines: average error ${"%.2f".format(err(400, 400, i, lines))} levels, $size bytes") ; if (q >= 95) assertTrue(err(400, 400, i, lines) < 3) }
+    }
+
+    // ---------- masks ----------
+
+    private fun cover(s: MaskSet, w: Int, h: Int, p: Px? = null, k: Float = 1f) = FloatArray((w * k).toInt() * (h * k).toInt()).also { s.fill(it, (w * k).toInt(), (h * k).toInt(), floatArrayOf(1 / k, 0f, 0f, 0f, 1 / k, 0f), w.toFloat(), h.toFloat(), p) }
+
+    @Test fun maskPiecesJoin() {
+        val w = 200; val h = 100; val left = Part(By.LINEAR, p = floatArrayOf(0.5f, 0f, 0.5001f, 0f)); val round = Part(By.RADIAL, p = floatArrayOf(0.5f, 0.25f, 0.2f, 0.1f, 0f, 0.01f))
+        fun n(s: MaskSet) = cover(s, w, h).sumOf { it.toDouble() }
+        val ellipse = Math.PI * 40 * 20
+        assertEquals(10000.0, n(MaskSet(listOf(left))), 110.0); assertEquals(ellipse, n(MaskSet(listOf(round))), 25.0)
+        assertEquals(10000 + ellipse / 2, n(MaskSet(listOf(left, round))), 130.0)
+        assertEquals(10000 - ellipse / 2, n(MaskSet(listOf(left, round.with(join = Join.SUBTRACT)))), 130.0)
+        assertEquals(ellipse / 2, n(MaskSet(listOf(left, round.with(join = Join.INTERSECT)))), 40.0)
+        assertEquals(20000 - ellipse, n(MaskSet(listOf(round), invert = true)), 25.0); assertEquals(20000 - ellipse, n(MaskSet(listOf(round.with(invert = true)))), 25.0)
+        // The same mask at half and three times the size covers the same share.
+        for (k in listOf(0.5f, 3f)) assertEquals(ellipse, cover(MaskSet(listOf(round)), w, h, k = k).sumOf { it.toDouble() } / (k * k), 40.0)
+    }
+
+    @Test fun brushFollowsPressureAndSharesTiles() {
+        val p0 = Plate(1000, 600); val s = Stroker(p0, 0.8f, false)
+        for (x in 100..900 step 10) s.to(x.toFloat(), 300f, 4f + 26f * (x - 100) / 800f, 1f)
+        val p = s.plate(); fun wide(x: Int) = (0 until 600).count { p.at(x, it) > 127 }
+        println("pen line pressed harder and harder: ${wide(150)}, ${wide(500)}, ${wide(850)} px wide"); assertTrue(wide(150) in 7..15); assertTrue(wide(850) in 45..58); assertTrue(p0.isEmpty)
+        // Going over the same place within one stroke does not pile up; a second stroke does.
+        val a = Stroker(p0, 0.5f, false); repeat(5) { a.to(200f, 200f, 30f, 0.4f); a.to(260f, 200f, 30f, 0.4f) }; val q = a.plate(); assertEquals(102, q.at(230, 200))
+        val b = Stroker(q, 0.5f, false); b.to(230f, 200f, 30f, 0.4f); assertEquals(163, b.plate().at(230, 200))
+        val e = Stroker(q, 0.5f, true); e.to(230f, 200f, 30f, 1f); assertEquals(0, e.plate().at(230, 200)); assertEquals(102, q.at(230, 200))
+        // Eighty strokes in the history.
+        var t = p0; var own = 0L; val r = java.util.Random(2); val seen = java.util.IdentityHashMap<ByteArray, Boolean>()
+        repeat(80) { val k = Stroker(t, 0.6f, false); var x = r.nextInt(1000).toFloat(); var y = r.nextInt(600).toFloat(); repeat(30) { x += r.nextInt(21) - 10; y += r.nextInt(21) - 10; k.to(x, y, 18f, 1f) }; t = k.plate(); t.tiles.forEach { if (it != null && seen.put(it, true) == null) own += it.size } }
+        println("80 brush strokes in the history: ${own / 1024} KB, against ${80L * 1000 * 600 * 4 / 1024} KB with whole pictures"); assertTrue(own < 80L * 1000 * 600 / 5)
+        val back = Plate.of(1000, 600) { y, o -> t.line(y, o) }; for (y in 0 until 600 step 7) for (x in 0 until 1000 step 3) assertEquals(t.at(x, y), back.at(x, y))
+    }
+
+    @Test fun edgeBrushStaysOnItsSide() {
+        // A dark roof with a saw edge against a sky with its own gradient and noise. The brush wanders over the edge.
+        val w = 600; val h = 400; val r = java.util.Random(5); fun roof(x: Int) = 200 + abs(x % 60 - 30)
+        val px = IntArray(w * h) { val x = it % w; val y = it / w; val n = r.nextInt(17) - 8; if (y > roof(x)) (0xFF shl 24) or ((96 + n) shl 16) or ((60 + n) shl 8) or (44 + n) else { val v = 150 + y / 4 + n; (0xFF shl 24) or ((v - 30) shl 16) or ((v + 10) shl 8) or min(255, v + 60) } }
+        val g = Guide.of(px, w, h); fun paint(gd: Guide?): Pair<Int, Int> { val s = Stroker(Plate(w, h), 0.8f, false, gd); for (x in 40..560 step 6) s.to(x.toFloat(), 252f + 6 * Math.sin(x / 20.0).toFloat(), 45f, 1f); val p = s.plate(); var wrong = 0; var hole = 0
+            for (x in 60 until 540) for (y in 0 until h) { if (y < roof(x) - 1 && p.at(x, y) > 127) wrong++; if (y > roof(x) + 1 && y < 270 && p.at(x, y) < 128) hole++ }; return wrong to hole }
+        val plain = paint(null); val edge = paint(g); println("brush over a saw edge: ${plain.first} px spilled into the sky plain, ${edge.first} with edges on (${edge.second} px missed on the roof)")
+        assertTrue(edge.first < plain.first / 20)
+    }
+
+    @Test fun rangesReadThePhoto() {
+        val w = 256; val h = 60; val px = Px.of(IntArray(w * h) { val x = it % w; val y = it / w; if (y < 30) (0xFF shl 24) or (x * 0x010101) else if (x < 128) 0xFFC83C3C.toInt() else 0xFF3C3CC8.toInt() }, w, h)
+        val a = cover(MaskSet(listOf(Part(By.LIGHT, p = floatArrayOf(0.5f, 0.75f, 0.1f)))), w, h, px); assertEquals(1f, a[160], 1e-3f); assertEquals(0f, a[80], 1e-3f); assertEquals(0f, a[230], 1e-3f); assertTrue(a[118] in 0.3f..0.95f)
+        val o = FloatArray(3); Guide.lab(200 / 255f, 60 / 255f, 60 / 255f, o); val c = cover(MaskSet(listOf(Part(By.COLOR, p = floatArrayOf(0.2f, o[0], o[1], o[2])))), w, h, px)
+        assertEquals(1f, c[40 * w + 50], 1e-3f); assertEquals(0f, c[40 * w + 200], 1e-3f); assertEquals(0f, c[10 * w + 100], 1e-3f)
+    }
 }
