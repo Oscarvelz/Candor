@@ -63,6 +63,9 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
             refresh()
         }
     var original: Bitmap? = null
+    /** Shown in place of the picture while a RAW setting is being moved. */
+    var standIn: Bitmap? = null
+        set(v) { field = v; refresh(v != null) }
     val pLayers = mutableListOf<PLayer>()
     val layers = mutableListOf<TLayer>()
     var selectedPLayer: Int = -1
@@ -193,7 +196,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
             EditMode.CUTOUT -> Scene(b, snap, emptyList(), alphaMask, alphaVersion)
             EditMode.MOVE -> Scene(b, snap, emptyList(), null, 0, moveMatrix(b), moveGround)
             EditMode.MASK -> Scene(b, snap, wash = if (maskWash) pLayers.getOrNull(selectedPLayer)?.id ?: 0L else 0L)
-            else -> Scene(b, snap)
+            else -> Scene(b, snap, standIn = standIn)
         }
     }
 
@@ -263,7 +266,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
             canvas.save(); canvas.clipRect(r)
             canvas.drawBitmap(f.bmp, null, RectF(fx, fy, fx + fw, fy + fh), if (vk > 3f * context.resources.displayMetrics.density && m == 1f) nearest else filter)
             canvas.restore()
-        } ?: canvas.drawBitmap(Mips.forScale(b, vk), null, r, filter)
+        } ?: canvas.drawBitmap(Mips.forScale(b, min(vk, 2000f / max(b.width, b.height))), null, r, filter)
         canvas.save()
         canvas.clipRect(r); canvas.translate(vx, vy); canvas.scale(vk, vk)
         for (t in layers) Texts.draw(canvas, t, b.width, b.height)

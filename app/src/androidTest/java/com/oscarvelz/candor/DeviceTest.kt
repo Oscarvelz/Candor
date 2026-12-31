@@ -580,4 +580,39 @@ class DeviceTest {
         val r = Photos.save(app, b, "Candor_own_${System.currentTimeMillis()}", Photos.Format.JPEG)!!; assertNull(Drafts.ofExport(app, r.uri)); Drafts.noteExport(dir, r.bytes, r.sha)
         assertEquals(id, Drafts.ofExport(app, r.uri)!!.id); assertNull(Drafts.ofExport(app, Uri.parse(assetUri("flower.jpg")))); app.contentResolver.delete(r.uri, null, null); Drafts.delete(Drafts.Draft(id, dir, 0))
     }
+
+    // ---------- RAW ----------
+
+    /** Two photos from the space station, public domain as NASA's work, from the test files of the rawpy project. */
+    private fun nef(n: String): File { val f = File(app.cacheDir, n); if (!f.exists() || f.length() < 1_000_000) java.net.URL("https://raw.githubusercontent.com/letmaik/rawpy/728a5aaee1e01a6e65cbc14885fc0e9d4fc47986/test/$n").openStream().use { i -> f.outputStream().use { i.copyTo(it) } }; return f }
+
+    @Test fun r1_rawFile() {
+        for (n in listOf("iss030e122639.NEF", "iss042e297200.NEF")) { val f = nef(n); val u = Uri.fromFile(f); val sha = Pack.sha256(f); assertTrue(Raw.isRaw(app, u)); assertFalse(Raw.isRaw(app, Uri.parse(assetUri("china.jpg"))))
+            val m0 = Debug.getNativeHeapAllocatedSize() / 1_000_000; val t = SystemClock.elapsedRealtime(); val r = RawFile(app, f); val d = r.start(); val t1 = SystemClock.elapsedRealtime(); val b = r.develop(d); val t2 = SystemClock.elapsedRealtime()
+            say("RAW ${r.model}, ISO ${r.iso}, ${r.bits} bit: ${b.width}x${b.height} in ${b.config}, first look ${t1 - t} ms, full size ${t2 - t1} ms, as shot ${r.kelvin} K; native memory $m0 to ${Debug.getNativeHeapAllocatedSize() / 1_000_000} MB, app ${Debug.getPss() / 1000} MB")
+            assertEquals(Bitmap.Config.RGBA_F16, b.config); assertTrue(b.width > 4000)
+            val j = RawFile.preview(f)!!; val x = Bitmap.createScaledBitmap(Imaging.copy(b), 600, 400, true); val y = Bitmap.createScaledBitmap(Imaging.copy(j), 600, 400, true); val far = mean(x, y); say("   against the camera's own picture: ${"%.1f".format(far)} levels apart on average"); assertTrue(far < 14)
+            keep(Bitmap.createScaledBitmap(Imaging.copy(b), 1200, 800, true), "raw-${n.take(6)}"); keep(Bitmap.createScaledBitmap(Imaging.copy(j), 1200, 800, true), "raw-${n.take(6)}-camera")
+            // Changing a setting leaves the file alone and is quick: the colors are not worked out again.
+            val t3 = SystemClock.elapsedRealtime(); val w = r.develop(d.copy(kelvin = 3200, ev = 1f)); val t4 = SystemClock.elapsedRealtime(); r.quick(d.copy(kelvin = 3200)); val t5 = SystemClock.elapsedRealtime(); val again = r.develop(d); assertTrue("the same numbers must give the same picture", again.sameAs(b)); assertFalse(w.sameAs(b))
+            say("   new white balance and exposure: full size ${t4 - t3} ms, while the finger moves ${t5 - t4} ms"); assertEquals("the NEF was changed", sha, Pack.sha256(f)); r.close() }
+        // Depth: how many different grays survive in the deepest shadows, lifted afterwards.
+        val r = RawFile(app, nef("iss042e297200.NEF")); val deep = Bitmap.createBitmap(r.develop(r.start().copy(ev = -3f)), 1500, 1000, 900, 700); val flat = Imaging.copy(deep); val g = Grade.of(P.EXPOSURE to 100)
+        fun grays(b: Bitmap) = px(Compositor.full(Scene(b, listOf(adjust(b, g))))).map { Color.green(it) }.toSet().size; val a = grays(deep); val c = grays(flat); say("   shadows three stops down, lifted again: $a green levels from the RAW depth, $c from 8 bits"); assertTrue(a >= c); r.close()
+        val s = Photos.decode(app, Uri.fromFile(nef("iss030e122639.NEF")), 360)!!; assertEquals(360, s.width)
+    }
+
+    @Test fun r2_rawInTheEditor() {
+        val f = nef("iss042e297200.NEF"); val a = open(EditorActivity::class.java) { putExtra(EditorActivity.EXTRA_URI, Uri.fromFile(f).toString()); putExtra(EditorActivity.EXTRA_TOOL, "adjust") }
+        until("the RAW") { a.view.image?.config == Bitmap.Config.RGBA_F16 && a.view.isSettled }; settle(a); SystemClock.sleep(500); shot("80-raw"); count(a, "RAW", a.view)
+        val b0 = a.view.image!!; slide(a, "Exposure", 0.12f); until("the exposure") { a.view.image !== b0 && a.view.standIn == null }; settle(a); shot("81-raw-exposure")
+        val b1 = a.view.image!!; press(a, "Tungsten"); until("the white balance") { a.view.image !== b1 }; settle(a); shot("82-raw-tungsten"); press(a, "Undo"); until("undo") { a.view.image !== b1 || true }; settle(a); ui { assertEquals(b1.width, a.view.image!!.width) }
+        press(a, "Light"); settle(a); slide(a, "Shadows", 0.2f); settle(a); press(a, "Save"); until("the file size") { find(a.window.decorView, "The file will be", true) != null }; shot("83-raw-save")
+        val n0 = SystemClock.elapsedRealtime(); ui { a.finish() }; SystemClock.sleep(4000)
+        // The draft keeps the file and the numbers, not a copy of the picture.
+        val d = Drafts.list(app).first(); val files = d.dir.listFiles()!!; say("a RAW draft holds ${files.sumOf { it.length() } / 1000} KB for a ${f.length() / 1000} KB file: ${files.joinToString { it.name }}"); assertTrue(files.none { it.name.endsWith(".deep") }); assertTrue(files.sumOf { it.length() } < f.length() + 3_000_000)
+        val sh = Shelf(d.dir, app); val h = History(File(app.cacheDir, "h11").apply { mkdirs() }, 1L shl 30); val o = Drafts.open(app, d, sh, h)!!; assertEquals(Bitmap.Config.RGBA_F16, o.state.ground.raw.config); assertTrue(o.state.ground.dev!!.ev > 0.5f); sh.close()
+        // A batch takes RAW files among the others.
+        val out = Batch.run(app, Photos.decode(app, Uri.fromFile(f))!!, BatchPlan(look = Looks.byId("silver")!!.grade, side = 2048)); assertEquals(2048, max(out.width, out.height)); keep(Bitmap.createScaledBitmap(out, 1024, out.height * 1024 / out.width, true), "raw-batch"); Drafts.delete(d)
+    }
 }

@@ -40,6 +40,8 @@ object Photos {
      * one lands on the size asked for.
      */
     fun decode(ctx: Context, uri: Uri, side: Int = 0): Bitmap? {
+        // Android would hand back the small JPEG inside a RAW file and say nothing.
+        if (Raw.isRaw(ctx, uri)) return Raw.picture(ctx, uri, side)
         val cr = ctx.contentResolver
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }

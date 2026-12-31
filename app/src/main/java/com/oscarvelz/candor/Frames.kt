@@ -58,7 +58,9 @@ data class Crop(val pw: Int, val ph: Int, val turns: Int = 0, val flip: Boolean 
  * The photo under the layers: its full pixels, the frame laid on them, and
  * the way from the photo as it came in ([link]: first photo to these pixels).
  */
-class Ground(val raw: Bitmap, val crop: Crop = Crop(raw.width, raw.height), val link: Matrix = Matrix())
+class Ground(val raw: Bitmap, val crop: Crop = Crop(raw.width, raw.height), val link: Matrix = Matrix(),
+             /** Set while [raw] is a RAW file fresh from its developer: then only these numbers need to be kept. */
+             val dev: RawDev? = null)
 
 object Frames {
     private var last: List<Triple<java.lang.ref.WeakReference<Bitmap>, Crop, java.lang.ref.WeakReference<Bitmap>>> = emptyList()
@@ -133,6 +135,9 @@ object Frames {
      */
     fun putBack(g: Ground, before: Bitmap, after: Bitmap): Ground {
         val c = g.crop
+        // A tool answers in 8 bits. A RAW photo keeps its depth wherever the tool changed nothing.
+        if (c.isWhole && g.raw.config == Bitmap.Config.RGBA_F16 && after.width == c.w && after.height == c.h && !(after.hasAlpha() && !before.hasAlpha()))
+            changed(before, after)?.let { p -> val raw = twin(g.raw); Canvas(raw).drawBitmap(p, 0f, 0f, null); return Ground(raw, c, g.link) }
         if (c.isWhole || after.width != c.w || after.height != c.h) {
             val m = Matrix(g.link); m.postConcat(c.matrix()); m.postScale(after.width / c.w.toFloat(), after.height / c.h.toFloat())
             return Ground(after, Crop(after.width, after.height), m)
@@ -142,15 +147,18 @@ object Frames {
         // A change of the whole picture (or a new hole in it) would leave a seam at the old frame if it were opened again.
         if (patch == null) return Ground(after, Crop(after.width, after.height), Matrix(g.link).apply { postConcat(c.matrix()) })
         if (c.angle == 0f && c.l >= 0 && c.t >= 0 && c.l + c.w <= c.tw && c.t + c.h <= c.th) {
-            val raw = Imaging.copy(g.raw)
+            val raw = twin(g.raw)
             val r = RectF(0f, 0f, c.w.toFloat(), c.h.toFloat()); inv.mapRect(r)
             val back = Matrix().apply { if (c.flip) postScale(-1f, 1f); postRotate(-90f * c.turns) }
             Canvas(raw).drawBitmap(Bitmap.createBitmap(after, 0, 0, c.w, c.h, back, false), Math.round(r.left).toFloat(), Math.round(r.top).toFloat(), Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC) })
             return Ground(raw, c, g.link)
         }
-        val raw = Imaging.copy(g.raw); Canvas(raw).drawBitmap(patch, inv, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        val raw = twin(g.raw); Canvas(raw).drawBitmap(patch, inv, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
         return Ground(raw, c, g.link)
     }
+
+    /** A copy at the same depth. */
+    fun twin(b: Bitmap): Bitmap = b.copy(if (b.config == Bitmap.Config.RGBA_F16) Bitmap.Config.RGBA_F16 else Bitmap.Config.ARGB_8888, true)
 
     /** Only what differs, clear elsewhere, or null when that is more than a third of the picture. */
     private fun changed(a: Bitmap, b: Bitmap): Bitmap? {
@@ -174,8 +182,8 @@ object Frames {
     }
 
     /** The photo as it came in, seen through today's frame: what "hold to see the original" shows. */
-    fun before(first: Bitmap, g: Ground): Bitmap {
-        val m = Matrix(g.link); m.postConcat(g.crop.matrix())
+    fun before(first: Bitmap, g: Ground, fullWidth: Int = first.width): Bitmap {
+        val m = Matrix(g.link); m.postConcat(g.crop.matrix()); if (fullWidth != first.width) { val s = fullWidth / first.width.toFloat(); m.preScale(s, s) }
         if (m.isIdentity && first.width == g.crop.w && first.height == g.crop.h) return first
         val k = min(1f, 3000f / max(g.crop.w, g.crop.h)); m.postScale(k, k)
         val out = Bitmap.createBitmap(max(1, (g.crop.w * k).toInt()), max(1, (g.crop.h * k).toInt()), Bitmap.Config.ARGB_8888)

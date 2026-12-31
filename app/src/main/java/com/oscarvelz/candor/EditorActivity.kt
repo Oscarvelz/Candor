@@ -110,7 +110,7 @@ class EditorActivity : Desk() {
     private fun openDraft(d: Drafts.Draft, start: String): Boolean {
         val sh = Shelf(d.dir, applicationContext); val o = Drafts.open(this, d, sh, history) ?: return false
         o.state.base
-        runOnUiThread { draftId = d.id; shelf = sh; versions = o.versions; first = o.first; show(o.state); view.brushRadiusImg = max(o.state.base.width, o.state.base.height) * 0.03f; selectTool(start) }
+        runOnUiThread { draftId = d.id; shelf = sh; history.shelf = sh; versions = o.versions; first = o.first; show(o.state); view.brushRadiusImg = max(o.state.base.width, o.state.base.height) * 0.03f; selectTool(start) }
         return true
     }
 
@@ -119,19 +119,22 @@ class EditorActivity : Desk() {
         val id = System.currentTimeMillis().toString(); val dir = File(Drafts.root(this), id).apply { mkdirs() }
         val sh = Shelf(dir, applicationContext); val f = File(dir, "source")
         contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { i.copyTo(it, 1 shl 16) } }
-        val b = try { Photos.decode(this, Uri.fromFile(f)) } catch (e: Exception) { null }
+        val raw = try { sh.rawFile() } catch (e: Exception) { null }
+        // The camera's own picture is there at once; the RAW behind it takes a moment.
+        if (raw != null) RawFile.preview(f, 1600)?.let { runOnUiThread { view.image = it }; sayProgress("Developing the RAW") }
+        val dev = raw?.start(); val b = try { if (dev != null) sh.develop(dev) else Photos.decode(this, Uri.fromFile(f)) } catch (e: java.io.IOException) { null }
         if (b == null) { dir.deleteRecursively(); runOnUiThread { toast("Could not open that photo"); finish() }; return }
-        sh.knowSource(b)
-        val whole = Photos.size(this, Uri.fromFile(f))
+        if (raw == null) sh.knowSource(b); val old = if (raw != null) RawFile.preview(f) ?: b else b
+        val whole = if (raw == null) Photos.size(this, Uri.fromFile(f)) else if (raw.halved) raw.width * 2 to raw.height * 2 else null
         runOnUiThread {
-            draftId = id; shelf = sh; first = b; show(EditorState(Ground(b), emptyList(), emptyList(), -1)); view.brushRadiusImg = max(b.width, b.height) * 0.03f; selectTool(start)
+            draftId = id; shelf = sh; history.shelf = sh; first = old; show(EditorState(Ground(b, dev = dev), emptyList(), emptyList(), -1)); view.brushRadiusImg = max(b.width, b.height) * 0.03f; selectTool(start)
             if (whole != null && whole.first > max(b.width, b.height)) toast("Opened at ${b.width} x ${b.height}, the most this phone's memory allows")
         }
     }
 
     /** Put a moment of the document on screen. Its picture must be ready: ask for [EditorState.base] off the UI thread first. */
     private fun show(s: EditorState) {
-        ground = s.ground; folded = null
+        ground = s.ground; folded = null; view.standIn = null
         view.pLayers.clear(); view.pLayers.addAll(s.layers); view.layers.clear(); view.layers.addAll(s.texts)
         view.selectedPLayer = if (s.selected in s.layers.indices) s.selected else -1
         if (view.selectedLayer !in s.texts.indices) view.selectedLayer = -1
@@ -139,7 +142,10 @@ class EditorActivity : Desk() {
         freshBefore()
     }
 
-    private fun freshBefore() { val f = first ?: return; val g = ground; view.original = null; quietly { val o = Frames.before(f, g); runOnUiThread { if (g === ground) view.original = o } } }
+    /** A RAW photo is compared with the camera's own JPEG, which is a few pixels smaller than what the sensor holds. */
+    private fun firstWidth(f: Bitmap): Int = try { shelf.rawFile()?.width ?: f.width } catch (e: Exception) { f.width }
+
+    private fun freshBefore() { val f = first ?: return; val g = ground; view.original = null; quietly { val o = Frames.before(f, g, firstWidth(f)); runOnUiThread { if (g === ground) view.original = o } } }
 
     /** New pixels from a tool: back into the full photo where they fit, then on screen. Call off the UI thread. */
     private fun land(after: Bitmap, placed: Matrix? = null, then: () -> Unit) {
@@ -381,8 +387,51 @@ class EditorActivity : Desk() {
             val base = view.pLayers.lastOrNull { it.kind == Kind.ADJUST && it.lookId == null && it.mask == null && !it.clip && !it.locked }?.id
             pickStrip(listOf<Pair<Long?, String>>(base to "Whole picture") + (photos + masked).map { it.id to it.name }, l?.id ?: base) { adjustId = it; showAdjustPanel() }
         }
-        pickStrip(adjustTabs.map { it to it + if (tabUsed(it, g)) " •" else "" }, adjustTab) { adjustTab = it; showAdjustPanel() }
-        adjustBody(l, g)
+        val rawTab = l?.id == null || l.id == view.pLayers.lastOrNull { it.kind == Kind.ADJUST && it.lookId == null && it.mask == null && !it.clip && !it.locked }?.id
+        val isRaw = ground.dev != null && rawTab; if (adjustTab == "RAW" && !isRaw) adjustTab = "Light"
+        if (isRaw && rawFirst) { adjustTab = "RAW"; rawFirst = false }
+        pickStrip((if (isRaw) listOf("RAW") else emptyList()).map { it to it + if (rawChanged()) " •" else "" } + adjustTabs.map { it to it + if (tabUsed(it, g)) " •" else "" }, adjustTab) { adjustTab = it; showAdjustPanel() }
+        if (adjustTab == "RAW") rawBody() else adjustBody(l, g)
+    }
+
+    private var rawFirst = true
+    private var rawBusy = false; private var rawNext: RawDev? = null
+    private fun rawChanged(): Boolean { val d = ground.dev ?: return false; return d.ev != 0f || !d.asShot || d.recover != 100 }
+
+    /** Light and color as the sensor saw them: white balance and exposure before anything else is decided. */
+    private fun rawBody() {
+        val d = ground.dev!!; val r = try { shelf.rawFile()!! } catch (e: Exception) { return }; panelRoom()
+        section("RAW · ${r.model}, ISO ${r.iso}")
+        var now = d
+        fun s(name: String, lo: Int, hi: Int, v: Int, rest: Int, colors: IntArray? = null, fmt: ((Int) -> String)? = null, set: (Int) -> RawDev) =
+            if (fmt != null) slide(name, lo, hi, v, rest, colors, fmt, onDone = { rawDevelop(now) }) { now = set(it); rawLook(now) } else slide(name, lo, hi, v, rest, colors, onDone = { rawDevelop(now) }) { now = set(it); rawLook(now) }
+        pickStrip(listOf(0 to "As shot", 5500 to "Daylight", 6500 to "Cloudy", 7500 to "Shade", 2850 to "Tungsten", 4000 to "Fluorescent"), if (d.asShot) 0 else if (d.tint == 0 || d.kelvin == 4000) d.kelvin else -1) { k -> rawDevelop(d.copy(kelvin = k, tint = if (k == 4000) 20 else 0)) }
+        val warm = intArrayOf(Tracks.lch(0.68f, 0.12f, 250f), Pal.trackOff, Tracks.lch(0.78f, 0.13f, 75f))
+        // Kelvin by equal steps to the eye: a hundredth of a stop each.
+        fun step(k: Int) = (100 * Math.log(k / 2000.0) / Math.log(2.0)).toInt()
+        fun kelvin(s: Int) = (2000 * Math.pow(2.0, s / 100.0) / 50).toInt() * 50
+        val k0 = if (d.asShot) r.kelvin else d.kelvin; val t0 = if (d.asShot) r.tint else d.tint
+        s("Warmth", 0, 280, step(k0), step(r.kelvin), warm, { "${kelvin(it)} K" }) { d.copy(kelvin = kelvin(it), tint = now.let { n -> if (n.asShot) t0 else n.tint }) }
+        s("Tint", -150, 150, t0, r.tint, intArrayOf(Tracks.lch(0.72f, 0.13f, 150f), Pal.trackOff, Tracks.lch(0.68f, 0.15f, 330f))) { d.copy(kelvin = if (now.asShot) k0 else now.kelvin, tint = it) }
+        s("Exposure", -40, 40, Math.round(d.ev * 10), 0, null, { "%+.1f".format(java.util.Locale.US, it / 10f) }) { d.copy(ev = it / 10f) }
+        s("Bring back highlights", 0, 100, d.recover, 100) { d.copy(recover = it) }
+        s("Color noise", 0, 100, d.calm, 0) { d.copy(calm = it) }
+        note("Set these first. After Remove, Cutout or Enhance the RAW stays as it was developed; History takes you back.")
+    }
+
+    /** While the finger moves: the small picture, as many times as the phone can. */
+    private fun rawLook(d: RawDev) { rawNext = d; if (rawBusy) return; rawBusy = true; val sh = shelf; val c = ground.crop
+        quietly { try { while (true) { val n = rawNext ?: break; rawNext = null; val q = sh.rawFile()!!.quick(n); val p = framed(q, c); runOnUiThread { if (rawBusy) view.standIn = p } } } catch (e: Exception) { }; rawBusy = false } }
+
+    /** The small picture through the same frame as the large one. */
+    private fun framed(q: Bitmap, c: Crop): Bitmap { if (c.isWhole) return q; val k = min(1f, 1400f / max(c.w, c.h)); val o = Bitmap.createBitmap(max(1, (c.w * k).toInt()), max(1, (c.h * k).toInt()), Bitmap.Config.RGBA_F16)
+        val m = c.matrix(); m.preScale(c.pw / q.width.toFloat(), c.ph / q.height.toFloat()); m.postScale(k, k); Canvas(o).drawBitmap(q, m, Paint(Paint.FILTER_BITMAP_FLAG)); o.setHasAlpha(c.angle != 0f); return o }
+
+    private fun rawDevelop(d: RawDev) {
+        rawNext = null; if (d == ground.dev) { view.standIn = null; return }
+        val was = ground.dev!!; pushHistory("RAW: " + when { d.kelvin != was.kelvin || d.tint != was.tint -> "white balance"; d.ev != was.ev -> "exposure"; d.recover != was.recover -> "highlights"; else -> "color noise" }); val g = ground
+        runWork("Developing", onFail = { history.drop(); refreshHistoryButtons(); view.standIn = null }) { val n = Ground(shelf.develop(d), g.crop, g.link, d); val b = Frames.render(n.raw, n.crop)
+            runOnUiThread { ground = n; view.image = b; view.standIn = null; touched(); showPanel() } }
     }
 
     /** The sliders of the open tab, for whatever [adjustLayer] is. */
@@ -1042,7 +1091,7 @@ class EditorActivity : Desk() {
         val m = Matrix(); s.ground.crop.matrix().invert(m); m.postConcat(c.matrix())
         val ls = s.layers.map { it.snap() }; val ts = s.texts.map { it.copy() }.toMutableList()
         Frames.carry(m, s.ground.crop.w, s.ground.crop.h, c.w, c.h, ls, ts)
-        return EditorState(Ground(s.ground.raw, c, s.ground.link), ls, ts, s.selected)
+        return EditorState(Ground(s.ground.raw, c, s.ground.link, s.ground.dev), ls, ts, s.selected)
     }
 
     /** Open the crop tool on the whole photo, with the frame where it was left: what was cut off can come back. */
@@ -1317,6 +1366,7 @@ class EditorActivity : Desk() {
     override fun onDestroy() {
         // Queued draft writes finish on their own thread; then the scratch folder goes.
         val dir = histDir; quietly { dir.deleteRecursively() }; outRun++; scale.shutdown()
+        if (::shelf.isInitialized) { val sh = shelf; quietly { sh.close() } }
         super.onDestroy()
     }
 }

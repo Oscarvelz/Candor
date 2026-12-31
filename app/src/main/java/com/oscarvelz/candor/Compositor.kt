@@ -74,7 +74,9 @@ class Scene(
     val basePlace: Matrix? = null,
     val ground: Int? = null,
     /** Lay a wash of color over what this layer's mask covers. */
-    val wash: Long = 0L
+    val wash: Long = 0L,
+    /** A smaller picture shown in place of [base] while a RAW setting moves. */
+    val standIn: Bitmap? = null
 )
 
 /**
@@ -153,7 +155,7 @@ object Compositor {
                 val need = s.layers.filter { it.visible && it.kind == Kind.ADJUST && it.grade?.hasLocal == true }
                 if (need.isEmpty()) return none
                 val by = HashMap<Long, Surround>()
-                var key = System.identityHashCode(s.base) * 31 + System.identityHashCode(s.baseMask) + s.baseMaskVersion
+                var key = System.identityHashCode(s.standIn ?: s.base) * 31 + System.identityHashCode(s.baseMask) + s.baseMaskVersion
                 val below = ArrayList<PLayer>()
                 for (l in s.layers) {
                     if (l in need) {
@@ -164,7 +166,7 @@ object Compositor {
                         by[l.id] = hit ?: run {
                             val k = min(1f, Surround.SIZE / max(s.base.width, s.base.height).toFloat())
                             val w = max(1, (s.base.width * k).toInt()); val h = max(1, (s.base.height * k).toInt())
-                            val sub = Scene(s.base, below.toList(), emptyList(), s.baseMask, s.baseMaskVersion, s.basePlace, s.ground)
+                            val sub = Scene(s.base, below.toList(), emptyList(), s.baseMask, s.baseMaskVersion, s.basePlace, s.ground, standIn = s.standIn)
                             val px = pixels(sub, k, 0f, 0f, w, h, Low(HashMap(by))).pack()
                             Surround.measure(px, w, h, g)!!.also { synchronized(cache) { cache[k2] = it } }
                         }
@@ -192,7 +194,7 @@ object Compositor {
             c.save(); c.concat(view); c.clipRect(0f, 0f, bw, bh)
             s.ground?.let { c.drawColor(it) }
             s.basePlace?.let { c.concat(it) }
-            drawFrom(c, s.base, bw, bh, k, copyPaint(null, 255))
+            drawFrom(c, s.standIn ?: s.base, bw, bh, k, copyPaint(null, 255))
             c.restore()
             acc = read(frame)
             if (s.layers.any { it.mask?.asksPixels == true && (it.visible || it.id == s.wash) }) shot = acc.copy()

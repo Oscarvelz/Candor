@@ -30,16 +30,18 @@ class EditorState(val ground: Ground, val layers: List<PLayer>, val texts: List<
 class History(private val dir: File, private val ramBudget: Long, private val diskBudget: Long = 1_200_000_000L) {
 
     /** A bitmap that may be sleeping on disk. */
-    private inner class Pixels(var bmp: Bitmap?) {
+    private inner class Pixels(var bmp: Bitmap?, private val dev: RawDev? = null) {
         val w = bmp!!.width; val h = bmp!!.height; val kind = bmp!!.config ?: Bitmap.Config.ARGB_8888; val bytes = bmp!!.rowBytes.toLong() * h
         var file: File? = null
-        fun get(): Bitmap = bmp ?: Bitmap.createBitmap(w, h, kind).also { b ->
+        fun get(): Bitmap = bmp ?: (if (dev != null) shelf?.develop(dev)?.also { bmp = it } else null) ?: Bitmap.createBitmap(w, h, kind).also { b ->
             RandomAccessFile(file!!, "r").use { f -> b.copyPixelsFromBuffer(f.channel.map(FileChannel.MapMode.READ_ONLY, 0, bytes)) }
             b.setHasAlpha(clear); bmp = b
         }
         private val clear = bmp!!.hasAlpha()
         fun sleep(): Boolean {
             val b = bmp ?: return true
+            // A RAW photo is developed again from its file: nothing to write.
+            if (dev != null && shelf != null) { bmp = null; return true }
             if (kind != Bitmap.Config.ARGB_8888 && kind != Bitmap.Config.RGBA_F16) return false
             if (file == null) {
                 val f = File(dir, "p${System.nanoTime()}.raw")
@@ -59,14 +61,14 @@ class History(private val dir: File, private val ramBudget: Long, private val di
 
     /** One moment: either its bitmaps are here, or it waits in the draft folder as text and files. */
     private inner class Step(s: EditorState?, val kept: JSONObject? = null) {
-        val base = s?.let { hold(it.ground.raw) }
+        val base = s?.let { hold(it.ground.raw, it.ground.dev) }; val dev = s?.ground?.dev
         val crop = s?.ground?.crop; val link = s?.ground?.link?.let { Matrix(it) }
         val layers = s?.layers?.map { it.snap() } ?: emptyList()
         val own = layers.map { l -> listOfNotNull(l.bitmap, l.srcBitmap, l.alphaMask).map { hold(it) } }
         val texts = s?.texts?.map { it.copy() } ?: emptyList()
         val selected = s?.selected ?: -1
         fun all(): Sequence<Pixels> = sequence { base?.let { yield(it) }; for (o in own) yieldAll(o) }
-        fun state(): EditorState = kept?.let { shelf!!.state(it) } ?: EditorState(Ground(base!!.get(), crop!!, Matrix(link!!)), layers.map { it.snap() }, texts.map { it.copy() }, selected)
+        fun state(): EditorState = kept?.let { shelf!!.state(it) } ?: EditorState(Ground(base!!.get(), crop!!, Matrix(link!!), dev), layers.map { it.snap() }, texts.map { it.copy() }, selected)
     }
 
     /** A line of the history as shown: what was done and when. */
@@ -79,7 +81,7 @@ class History(private val dir: File, private val ramBudget: Long, private val di
     private var now = 0
     var shelf: Shelf? = null
 
-    private fun hold(b: Bitmap): Pixels = known.getOrPut(b) { Pixels(b) }
+    private fun hold(b: Bitmap, dev: RawDev? = null): Pixels = known.getOrPut(b) { Pixels(b, dev) }
 
     val canUndo: Boolean @Synchronized get() = now > 0
     val canRedo: Boolean @Synchronized get() = now < marks.lastIndex

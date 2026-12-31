@@ -26,6 +26,16 @@ class Shelf(val dir: File, val ctx: Context) {
     /** Tell the shelf that this bitmap is the picked file itself. */
     @Synchronized fun knowSource(b: Bitmap) { names[b] = "source" to 0; open["source"] = java.lang.ref.WeakReference(b) }
 
+    // ---- a RAW source ----
+
+    private var raw: RawFile? = null
+    private val developed = LinkedHashMap<RawDev, java.lang.ref.WeakReference<Bitmap>>()
+    /** The RAW file this draft stands on, or null when the source is an ordinary picture. */
+    @Synchronized fun rawFile(): RawFile? = raw ?: File(dir, "source").takeIf { it.exists() && Raw.isRaw(ctx, android.net.Uri.fromFile(it)) }?.let { RawFile(ctx, it) }?.also { raw = it }
+    @Synchronized fun develop(d: RawDev): Bitmap { developed[d]?.get()?.let { return it }
+        val r = rawFile() ?: throw java.io.IOException("The RAW file of this draft is missing"); return r.develop(d).also { developed[d] = java.lang.ref.WeakReference(it) } }
+    @Synchronized fun close() { raw?.close(); raw = null }
+
     @Synchronized fun put(b: Bitmap, version: Int = 0): String {
         names[b]?.let { if (it.second == version && (File(dir, it.first).exists())) { asked.add(it.first); return it.first } }
         val name = "px-${System.nanoTime()}.${if (b.config == Bitmap.Config.RGBA_F16) "deep" else "png"}"
@@ -64,7 +74,7 @@ class Shelf(val dir: File, val ctx: Context) {
     @Synchronized fun sweep(alsoKeep: Set<String>) { dir.listFiles()?.forEach { if ((it.name.startsWith("px-")) && it.name !in asked && it.name !in alsoKeep) it.delete() } }
 
     fun json(s: EditorState): JSONObject = JSONObject().apply {
-        put("raw", put(s.ground.raw)); put("crop", s.ground.crop.json())
+        if (s.ground.dev != null) { put("raw", "source"); put("dev", s.ground.dev.json()) } else put("raw", put(s.ground.raw)); put("crop", s.ground.crop.json())
         val m = FloatArray(9); s.ground.link.getValues(m); put("link", JSONArray().also { a -> m.forEach { a.put(it.toDouble()) } })
         val ls = JSONArray(Drafts.playersToJson(s.layers))
         for ((i, l) in s.layers.withIndex()) { val o = ls.getJSONObject(i)
@@ -75,7 +85,7 @@ class Shelf(val dir: File, val ctx: Context) {
     }
 
     fun state(o: JSONObject): EditorState {
-        val raw = get(o.getString("raw")); val c = Crop.of(o.getJSONObject("crop"))
+        val dev = o.optJSONObject("dev")?.let { RawDev.of(it) }; val raw = if (dev != null) develop(dev) else get(o.getString("raw")); val c = Crop.of(o.getJSONObject("crop"))
         val a = o.getJSONArray("link"); val m = Matrix().apply { setValues(FloatArray(9) { a.getDouble(it).toFloat() }) }
         val ls = o.getJSONArray("layers"); val out = ArrayList<PLayer>()
         for (i in 0 until ls.length()) try { val x = ls.getJSONObject(i)
@@ -84,7 +94,7 @@ class Shelf(val dir: File, val ctx: Context) {
                     com.oscarvelz.candor.engine.Part(com.oscarvelz.candor.engine.By.valueOf(q.getString("by")), com.oscarvelz.candor.engine.Join.valueOf(q.getString("join")), q.getBoolean("inv"), FloatArray(p.length()) { p.getDouble(it).toFloat() }, if (q.has("px")) plate(q.getString("px")) else null) }, x.optBoolean("piecesInv")) }
                 out.add(l.pieces()) }
         } catch (e: Exception) { /* one damaged layer does not take the others with it */ }
-        return EditorState(Ground(raw, c, m), out, Drafts.jsonToLayers(o.getJSONArray("texts").toString()), o.optInt("sel", -1))
+        return EditorState(Ground(raw, c, m, dev), out, Drafts.jsonToLayers(o.getJSONArray("texts").toString()), o.optInt("sel", -1))
     }
 }
 
@@ -207,7 +217,7 @@ object Drafts {
         return Opened(EditorState(Ground(w), loadPlayers(d, ctx), loadLayers(d), -1), o, emptyList())
     }
 
-    private fun first(shelf: Shelf): Bitmap? = try { if (File(shelf.dir, "source").exists()) shelf.get("source") else File(shelf.dir, "first.png").takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.absolutePath) } } catch (e: Exception) { null }
+    private fun first(shelf: Shelf): Bitmap? = try { if (File(shelf.dir, "source").exists()) (if (shelf.rawFile() != null) RawFile.preview(File(shelf.dir, "source")) else shelf.get("source")) else File(shelf.dir, "first.png").takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.absolutePath) } } catch (e: Exception) { null }
 
     /** For a photo that has no file of its own (an older draft, a collage): keep how it looked at the start. */
     fun keepFirst(shelf: Shelf, b: Bitmap) { val f = File(shelf.dir, "first.png"); if (!f.exists()) try { FileOutputStream(f).use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } } catch (e: Exception) { f.delete() } }
