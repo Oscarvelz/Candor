@@ -1,0 +1,5 @@
+Test pictures. Used only by the tests; they are not part of the app.
+china.jpg, flower.jpg   Creative Commons Attribution 2.0, as shipped in scikit-learn's
+                        sklearn/datasets/images (attribution there: danielbuechele, flickr.com)
+coffee.png, chelsea.png CC0, as shipped in scikit-image's skimage/data
+                        (coffee: Rachel Michetti; chelsea, a cat: Stefan van der Walt)

@@ -13,7 +13,12 @@ android {
         versionCode = 7
         versionName = "1.4.0"
         // ONNX Runtime ships four ABIs; phones need only the two ARM ones.
-        ndk { abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a")) }
+        ndk {
+            abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a"))
+            // The CI emulator is x86_64; phones never get this one.
+            if (project.hasProperty("emulatorAbi")) abiFilters.add("x86_64")
+        }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // One fixed signing key for every build, kept in the repo (debug.p12).
     // Without this, each CI runner invents a new debug key and Android
@@ -41,4 +46,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

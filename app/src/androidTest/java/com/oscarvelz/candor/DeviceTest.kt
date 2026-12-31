@@ -1,0 +1,357 @@
+package com.oscarvelz.candor
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PointF
+import android.net.Uri
+import android.os.Build
+import android.os.Debug
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.oscarvelz.candor.engine.*
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.FixMethodOrder
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.MethodSorters
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.abs
+import kotlin.math.max
+
+/**
+ * Runs the real app on a real Android: every screen is opened and used
+ * with injected touches, pictures of it are kept, and the numbers printed
+ * here are the ones in the report.
+ */
+@RunWith(AndroidJUnit4::class)
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+class DeviceTest {
+    private val ins = InstrumentationRegistry.getInstrumentation()
+    private val app: Context = ins.targetContext
+    private val outDir = File(app.getExternalFilesDir(null), "shots").apply { mkdirs() }
+    private val log = File(outDir, "numbers.txt")
+
+    private fun say(s: String) { println(s); android.util.Log.i("CANDOR", s); log.appendText(s + "\n") }
+    private fun asset(n: String): Bitmap = ins.context.assets.open(n).use { BitmapFactory.decodeStream(it) }.let { Imaging.copy(it) }
+    private fun assetUri(n: String): String { val f = File(app.cacheDir, n); ins.context.assets.open(n).use { i -> f.outputStream().use { i.copyTo(it) } }; return Uri.fromFile(f).toString() }
+    private fun keep(b: Bitmap, n: String) { FileOutputStream(File(outDir, "$n.png")).use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+    private fun shot(n: String) { ins.waitForIdleSync(); SystemClock.sleep(350); ins.uiAutomation.takeScreenshot()?.let { b -> FileOutputStream(File(outDir, "$n.jpg")).use { b.compress(Bitmap.CompressFormat.JPEG, 90, it) } } }
+    private fun px(b: Bitmap) = IntArray(b.width * b.height).also { b.getPixels(it, 0, b.width, 0, 0, b.width, b.height) }
+    private fun off(a: Int, b: Int) = max(max(abs((a ushr 24) - (b ushr 24)), abs(((a ushr 16) and 255) - ((b ushr 16) and 255))), max(abs(((a ushr 8) and 255) - ((b ushr 8) and 255)), abs((a and 255) - (b and 255))))
+    private fun ui(f: () -> Unit) = ins.runOnMainSync(f)
+
+    /** A detailed made-up photo of any size, from the test pictures. */
+    private fun big(w: Int, h: Int): Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { o ->
+        val c = Canvas(o); val p = Paint(Paint.FILTER_BITMAP_FLAG)
+        c.drawBitmap(asset("china.jpg"), null, android.graphics.Rect(0, 0, w, h), p)
+        val r = java.util.Random(4); val row = IntArray(w)
+        for (y in 0 until h) { o.getPixels(row, 0, w, 0, y, w, 1); for (x in 0 until w) { val n = r.nextInt(9) - 4; val v = row[x]
+            row[x] = Color.rgb((Color.red(v) + n).coerceIn(0, 255), (Color.green(v) + n).coerceIn(0, 255), (Color.blue(v) + n).coerceIn(0, 255)) }; o.setPixels(row, 0, w, 0, y, w, 1) } }
+
+    private fun photo(b: Bitmap, cx: Float, cy: Float, s: Float, rot: Float = 0f) = PLayer(System.nanoTime(), "p", b, b, null, cx, cy, s, rot)
+    private fun adjust(b: Bitmap, g: Grade) = PLayer(System.nanoTime(), "a", Drafts.BLANK, Drafts.BLANK, null, b.width / 2f, b.height / 2f, 1f, 0f, kind = Kind.ADJUST, grade = g, lw = b.width, lh = b.height)
+
+    private fun stack(base: Bitmap): List<PLayer> {
+        val cat = asset("chelsea.png")
+        return listOf(
+            photo(cat, base.width * 0.3f, base.height * 0.62f, base.width / 1500f, 12f).apply { shadow = 60; outline = 30; mode = Mode.NORMAL },
+            adjust(base, Looks.byId("mono")?.grade ?: Looks.byId("silver")!!.grade).apply { clip = true; opacity = 180 },
+            PLayer(System.nanoTime(), "g", Drafts.BLANK, Drafts.BLANK, null, base.width / 2f, base.height / 2f, 1f, 0f, kind = Kind.FILL, mode = Mode.SOFT_LIGHT, opacity = 150, fill = Paintwork(Color.rgb(242, 179, 107), Color.rgb(35, 58, 102), Paintwork.LINEAR), lw = base.width, lh = base.height),
+            adjust(base, Looks.byId("harbor")!!.grade),
+            photo(asset("flower.jpg"), base.width * 0.75f, base.height * 0.3f, base.width / 1800f, -8f).apply { mode = Mode.SCREEN; opacity = 200; feather = 12 })
+    }
+
+    // ---------- the compositor ----------
+
+    @Test fun a1_exportEqualsScreen() {
+        val b = asset("china.jpg"); val s = Scene(b, stack(b))
+        val full = Compositor.full(s); val view = Compositor.view(s, 1f, 0f, 0f, b.width, b.height)
+        val x = px(full); val y = px(view); var many = 0; var worst = 0
+        for (i in x.indices) { val d = off(x[i], y[i]); if (d > 1) many++; worst = max(worst, d) }
+        say("export vs screen, 5 layers: $many of ${x.size} pixels differ by more than 1, worst $worst")
+        keep(full, "stack")
+        assertTrue(many < x.size / 1000)
+    }
+
+    @Test fun a2_oneStripEqualsMany() {
+        // 1500 rows cross three strips of 512; a seam would show as a line.
+        val b = big(1100, 1500); val s = Scene(b, listOf(adjust(b, Grade.of(P.CLARITY to 50, P.TEXTURE to 40, P.SHARPEN to 60, P.SHADOWS to 40, P.GRAIN to 30, P.VIGNETTE to -40))))
+        val x = px(Compositor.full(s)); val y = px(Compositor.view(s, 1f, 0f, 0f, b.width, b.height)); var many = 0; var worst = 0
+        for (i in x.indices) { val d = off(x[i], y[i]); if (d > 0) many++; worst = max(worst, d) }
+        say("strips vs one piece at 1100x1500: $many of ${x.size} pixels differ, worst $worst"); assertTrue(worst <= 4 && many < x.size / 500)
+    }
+
+    @Test fun a3_emptyStackIsUntouched() {
+        val b = asset("coffee.png"); assertTrue(b.sameAs(Compositor.full(Scene(b))))
+        assertTrue(b.sameAs(Compositor.full(Scene(b, listOf(adjust(b, Grade()))))))
+    }
+
+    @Test fun a4_maskLimitsAnAdjustment() {
+        val b = asset("china.jpg"); val l = adjust(b, Grade.of(P.EXPOSURE to -80))
+        val m = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK); Canvas(this).drawRect(0f, 0f, 320f, b.height.toFloat(), Paint().apply { color = Color.WHITE }) }
+        l.alphaMask = m; val o = Compositor.full(Scene(b, listOf(l)))
+        assertEquals(b.getPixel(500, 200), o.getPixel(500, 200)); assertTrue(Color.green(o.getPixel(100, 100)) < Color.green(b.getPixel(100, 100)) - 40)
+    }
+
+    @Test fun a5_clipStaysInsideItsLayer() {
+        val b = asset("china.jpg"); val p = photo(asset("coffee.png"), 320f, 210f, 0.4f)
+        val fill = PLayer(2, "f", Drafts.BLANK, Drafts.BLANK, null, 320f, 210f, 1f, 0f, kind = Kind.FILL, fill = Paintwork(Color.RED), clip = true, lw = b.width, lh = b.height)
+        val o = Compositor.full(Scene(b, listOf(p, fill)))
+        assertEquals(Color.RED, o.getPixel(320, 210)); assertEquals(b.getPixel(20, 20), o.getPixel(20, 20))
+    }
+
+    // ---------- drafts and history ----------
+
+    @Test fun b1_draftFrom140Opens() {
+        // The files exactly as 1.4.0 wrote them.
+        val dir = File(Drafts.root(app), "1700000000000").apply { deleteRecursively(); mkdirs() }
+        val b = asset("china.jpg"); val c = asset("chelsea.png")
+        fun w(n: String, x: Bitmap) = FileOutputStream(File(dir, n)).use { x.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        w("work.png", b); w("orig.png", b); w("pl-77.png", c); w("pl-77-src.png", c)
+        w("pl-77-mask.png", Bitmap.createBitmap(c.width, c.height, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE); Canvas(this).drawRect(0f, 0f, 80f, 300f, Paint().apply { color = Color.BLACK }) })
+        File(dir, "layers.json").writeText("""[{"text":"Hola","nx":0.5,"ny":0.9,"size":0.09,"color":-1}]""")
+        File(dir, "players.json").writeText(JSONArray().put(JSONObject("""{"id":77,"name":"Layer 1","cx":200,"cy":200,"scale":0.6,"rotation":15,"opacity":230,"visible":true,"flipH":true,"feather":4,"shadow":40,"bright":12,"contrast":10,"sat":-20}""")).toString())
+        File(dir, "ts.txt").writeText("1700000000000")
+        val d = Drafts.list(app).first { it.id == "1700000000000" }
+        val l = Drafts.loadPlayers(d, app); val t = Drafts.loadLayers(d)
+        assertEquals(1, l.size); assertEquals(1, t.size); assertEquals("Hola", t[0].text)
+        l[0].let { assertEquals(Kind.PHOTO, it.kind); assertEquals(Mode.NORMAL, it.mode); assertEquals(230, it.opacity); assertTrue(it.flipH); assertEquals(12, it.bright); assertNotNull(it.alphaMask) }
+        keep(Compositor.full(Scene(Drafts.loadWork(d)!!, l, t)), "draft-140")
+        Drafts.delete(d)
+    }
+
+    @Test fun b2_draftRoundTrip() {
+        val b = asset("china.jpg"); val s = stack(b); s[3].grade!!.curves[0] = listOf(Grade.Pt(0f, .1f), Grade.Pt(.5f, .6f), Grade.Pt(1f, 1f))
+        val t = listOf(TLayer("Uno\ndos", .4f, .3f, .08f, Color.YELLOW, 3, 12f, 200, 20, false, 0xCC112233.toInt()))
+        val id = Drafts.save(app, null, b, b, t, s); val d = Drafts.list(app).first { it.id == id }
+        val s2 = Drafts.loadPlayers(d, app); assertEquals(s.size, s2.size); assertEquals(t, Drafts.loadLayers(d)); assertEquals(s[3].grade, s2[3].grade); assertEquals(s[2].fill, s2[2].fill)
+        val x = px(Compositor.full(Scene(b, s, t))); val y = px(Compositor.full(Scene(Drafts.loadWork(d)!!, s2, t))); var worst = 0; for (i in x.indices) worst = max(worst, off(x[i], y[i]))
+        say("draft saved and opened again: worst pixel difference $worst"); assertTrue(worst <= 1)
+        val t0 = SystemClock.elapsedRealtime(); Drafts.save(app, id, b, b, t, s); val again = SystemClock.elapsedRealtime() - t0; say("saving an unchanged draft again: $again ms")
+        Drafts.delete(d)
+    }
+
+    @Test fun b3_undoBringsBackEveryPixel() {
+        val dir = File(app.cacheDir, "h-test").apply { deleteRecursively(); mkdirs() }
+        // A budget of 20 MB forces the older steps to disk.
+        val h = History(dir, 20_000_000L); val steps = (0 until 12).map { i -> asset("china.jpg").also { Canvas(it).drawColor(Color.argb(60, i * 20, 40, 200 - i * 10)) } }
+        fun st(i: Int) = EditorState(steps[i], null, emptyList(), emptyList(), -1)
+        val copies = steps.map { px(it) }
+        for (i in 0 until 11) { h.push(st(i)); h.trim(st(i + 1)) }
+        val asleep = dir.listFiles()!!.size
+        var now = st(11); for (i in 10 downTo 0) { now = h.undo(now)!!; assertArrayEquals("step $i", copies[i], px(now.base)) }
+        assertFalse(h.canUndo); for (i in 1..11) { now = h.redo(now)!!; assertArrayEquals("redo $i", copies[i], px(now.base)) }
+        say("undo and redo over 11 steps: every pixel equal, $asleep steps had gone to disk"); assertTrue(asleep > 0); dir.deleteRecursively()
+    }
+
+    @Test fun b4_maskPaintingDoesNotTouchTheStepBefore() {
+        val l = photo(asset("chelsea.png"), 200f, 200f, 1f); l.ownMask(); val h = History(File(app.cacheDir, "h2").apply { mkdirs() }, 1L shl 30)
+        val b = asset("china.jpg"); h.push(EditorState(b, null, listOf(l), emptyList(), 0)); val before = px(l.alphaMask!!)
+        Canvas(l.ownMask()).drawColor(Color.BLACK); val s = h.undo(EditorState(b, null, listOf(l), emptyList(), 0))!!
+        assertArrayEquals(before, px(s.layers[0].alphaMask!!))
+    }
+
+    // ---------- speed ----------
+
+    private inline fun time(n: Int = 3, f: () -> Unit): Long { var best = Long.MAX_VALUE; repeat(n) { val t = System.nanoTime(); f(); best = minOf(best, System.nanoTime() - t) }; return best / 1_000_000 }
+
+    @Test fun c1_speed() {
+        say("machine: ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${Build.SUPPORTED_ABIS[0]}, ${Par.cores} cores, debug build")
+        val b = big(4000, 3000)
+        val m = Old140.adjustMatrix(12, 15, 10, 8, 5)
+        val oldAdj = time { Old140.sharpen(Old140.applyMatrix(b, m), 0.8f) }
+        val g = Grade.of(P.EXPOSURE to 12, P.CONTRAST to 15, P.SATURATION to 10, P.TEMP to 8, P.FADE to 5, P.SHARPEN to 40)
+        val newAdj = time { Develops.whole(b, g) }
+        say("12 MP, light + colour + sharpen, full size: 1.4.0 $oldAdj ms, now $newAdj ms")
+        val one = Grade.of(P.EXPOSURE to 12, P.CONTRAST to 15, P.SATURATION to 10, P.TEMP to 8); say("12 MP, colour only: 1.4.0 matrix ${time { Old140.applyMatrix(b, m) }} ms, now 3D table ${time { Develops.whole(b, one) }} ms")
+        val look = Looks.byId("harbor")!!.grade; say("12 MP, a full film look (table, local light, halation, grain): ${time { Develops.whole(b, look) }} ms")
+        Par.limit = 1; say("   the same on one core: ${time(1) { Develops.whole(b, look) }} ms"); Par.limit = 0
+        // A slider on screen: phone-sized frame.
+        val k = 1080f / b.width; val s = Scene(b, listOf(adjust(b, look))); Compositor.view(s, k, 0f, 0f, 1080, 810)
+        var i = 0; say("one screen frame 1080x810 while a slider moves, film look: ${time(6) { s.layers[0].grade!![P.EXPOSURE] = (i++).toFloat(); Compositor.view(s, k, 0f, 0f, 1080, 810) }} ms")
+        val five = Scene(b, stack(b)); Compositor.view(five, k, 0f, 0f, 1080, 810)
+        say("one screen frame, five layers, dragging a photo: ${time(6) { five.layers[4].cx += 5f; Compositor.view(five, k, 0f, 0f, 1080, 810) }} ms")
+        say("full-size export of the five layers, 12 MP: ${time(2) { Compositor.full(five) }} ms")
+        // One undo step.
+        val old = time { val c = Imaging.copy(b); FileOutputStream(File(app.cacheDir, "u.png")).use { c.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+        val h = History(File(app.cacheDir, "h3").apply { mkdirs() }, 1L shl 30); val t = System.nanoTime(); h.push(EditorState(b, b, five.layers, emptyList(), 0)); val us = (System.nanoTime() - t) / 1000
+        say("one undo step on 12 MP: 1.4.0 $old ms (copy + PNG, one photo, no layers), now ${us / 1000f} ms")
+        // Filling a mark.
+        val mask = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888); Canvas(mask).drawCircle(2900f, 1500f, 90f, Paint().apply { color = Color.WHITE })
+        say("remove a 180 px mark from 12 MP, no model: 1.4.0 ${time(1) { Old140.inpaint(b, mask) }} ms, now ${time(2) { Imaging.inpaint(b, mask) }} ms")
+        val rt = Runtime.getRuntime(); say("memory after the bench: java ${(rt.totalMemory() - rt.freeMemory()) / 1_000_000} MB, native ${Debug.getNativeHeapAllocatedSize() / 1_000_000} MB")
+    }
+
+    @Test fun c2_beforeAndAfterPictures() {
+        val names = listOf("china.jpg", "flower.jpg", "coffee.png")
+        val old = listOf("Vivid", "Warm", "Mono"); val now = listOf("pop", "goldenhour", "redfilter")
+        for (n in names) { val b = asset(n); val w = b.width; val h = b.height; val o = Bitmap.createBitmap(w * 3 + 20, h * 2 + 10, Bitmap.Config.ARGB_8888); val c = Canvas(o); c.drawColor(Color.BLACK)
+            for (i in 0..2) { val f = Old140.filters.first { it.name == old[i] }; c.drawBitmap(Old140.applyMatrix(b, f.matrix), i * (w + 10f), 0f, null); c.drawBitmap(Develops.whole(b, Looks.byId(now[i])!!.grade), i * (w + 10f), h + 10f, null) }
+            keep(o, "filters-old-top-new-bottom-${n.substringBefore('.')}") }
+        val b = asset("china.jpg"); val m = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888); Canvas(m).apply { val p = Paint().apply { color = Color.WHITE }; drawRoundRect(395f, 226f, 505f, 262f, 12f, 12f, p); drawCircle(560f, 250f, 26f, p) }
+        val o = Bitmap.createBitmap(b.width * 3 + 20, b.height, Bitmap.Config.ARGB_8888); Canvas(o).apply { drawBitmap(b, 0f, 0f, null); drawBitmap(m, 0f, 0f, Paint().apply { colorFilter = android.graphics.PorterDuffColorFilter(Color.RED, android.graphics.PorterDuff.Mode.SRC_IN) })
+            drawBitmap(Old140.inpaint(b, m), b.width + 10f, 0f, null); drawBitmap(Imaging.inpaint(b, m), b.width * 2 + 20f, 0f, null) }
+        keep(o, "fill-marked-old-new")
+    }
+
+    // ---------- the AI tools, with the published models ----------
+
+    private fun models(): Boolean {
+        val src = File("/data/local/tmp/models"); if (!Pack.allReady(app)) for (f in Pack.FILES) { val s = File(src, f.file); if (s.canRead()) s.copyTo(Pack.file(app, f.file), true) }
+        return Pack.allReady(app)
+    }
+
+    @Test fun d1_aiTools() {
+        assumeTrue("models were not pushed", models())
+        val cat = asset("chelsea.png"); val flower = asset("flower.jpg"); val china = asset("china.jpg")
+        fun t(n: String, f: () -> Unit) { val a = SystemClock.elapsedRealtime(); f(); say("AI $n: ${SystemClock.elapsedRealtime() - a} ms") }
+        t("subject cutout") { keep(Imaging.applyAlphaMask(flower, Ai.cutoutGeneral(app, flower)), "ai-cutout-flower") }
+        t("person cutout model runs") { Ai.cutoutPeople(app, cat) }
+        val m = Bitmap.createBitmap(640, 427, Bitmap.Config.ARGB_8888); Canvas(m).drawRoundRect(395f, 226f, 505f, 262f, 12f, 12f, Paint().apply { color = Color.WHITE })
+        t("remove") { val r = Ai.inpaintAi(app, china, m); keep(r, "ai-remove-china"); var same = 0; var out = 0
+            for (y in 0 until 427) for (x in 0 until 640) if (x < 380 || x > 520 || y < 211 || y > 277) { out++; if (china.getPixel(x, y) == r.getPixel(x, y)) same++ }
+            say("   pixels away from the paint left exactly as they were: $same of $out"); assertEquals(out, same) }
+        t("select, first tap") { keep(Imaging.applyAlphaMask(china, Ai.selectTaps(app, china, listOf(PointF(200f, 170f) to true))), "ai-select-1") }
+        t("select, second tap takes a part away") { keep(Imaging.applyAlphaMask(china, Ai.selectTaps(app, china, listOf(PointF(200f, 170f) to true, PointF(230f, 380f) to false))), "ai-select-2") }
+        t("depth and lens blur") { val d = Ai.depth(app, flower); keep(Ai.lensBlur(flower, d, d.autoFocus, 0.7f, 0.6f), "ai-blur-flower") }
+        t("depth and lens blur, cat") { val d = Ai.depth(app, cat); keep(Ai.lensBlur(cat, d, d.at(180f, 150f), 0.8f, 0.6f), "ai-blur-cat") }
+        val small = Bitmap.createScaledBitmap(cat, 224, 150, true)
+        for (f in listOf(2, 4)) t("enlarge ${f}x from 224x150") { val r = Ai.upscale(app, small, f)!!; assertEquals(224 * f, r.width); keep(r, "ai-enlarge-$f") }
+    }
+
+    // ---------- the app itself, by touch ----------
+
+    private fun <T : Activity> open(c: Class<T>, f: Intent.() -> Unit): T { @Suppress("UNCHECKED_CAST") return ins.startActivitySync(Intent(app, c).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).apply(f)) as T }
+    private fun until(what: String, ms: Long = 60_000, f: () -> Boolean) { val end = SystemClock.elapsedRealtime() + ms; while (SystemClock.elapsedRealtime() < end) { var ok = false; ui { ok = f() }; if (ok) return; SystemClock.sleep(60) }; shot("stuck"); fail("waited too long for $what") }
+    private fun find(v: View, text: String): View? { if (v.visibility != View.VISIBLE) return null
+        if ((v is TextView && v.text.toString() == text) || v.contentDescription?.toString() == text) return v
+        if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i), text)?.let { return it }; return null }
+    private fun press(a: Activity, text: String) { until("button $text") { find(a.window.decorView, text) != null }
+        ui { var v: View? = find(a.window.decorView, text); while (v != null && !v.isClickable) v = v.parent as? View; v!!.performClick() }; ins.waitForIdleSync() }
+    private fun at(v: View): IntArray { val p = IntArray(2); ui { v.getLocationOnScreen(p) }; return p }
+    private fun send(e: MotionEvent) { ins.uiAutomation.injectInputEvent(e, true); e.recycle() }
+    private fun drag(x0: Float, y0: Float, x1: Float, y1: Float, holdMs: Long = 0, steps: Int = 14) { val t = SystemClock.uptimeMillis()
+        send(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x0, y0, 0).src()); SystemClock.sleep(holdMs + 12)
+        for (i in 1..steps) { send(MotionEvent.obtain(t, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps, 0).src()); SystemClock.sleep(12) }
+        send(MotionEvent.obtain(t, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x1, y1, 0).src()); ins.waitForIdleSync() }
+    private fun MotionEvent.src() = apply { source = android.view.InputDevice.SOURCE_TOUCHSCREEN }
+    private fun pinch(cx: Float, cy: Float, from: Float, to: Float) { val t = SystemClock.uptimeMillis()
+        fun ev(a: Int, d: Float, n: Int): MotionEvent { val pr = Array(n) { i -> MotionEvent.PointerProperties().apply { id = i; toolType = MotionEvent.TOOL_TYPE_FINGER } }; val co = Array(n) { i -> MotionEvent.PointerCoords().apply { x = cx + if (i == 0) -d else d; y = cy; pressure = 1f; size = 1f } }
+            return MotionEvent.obtain(t, SystemClock.uptimeMillis(), a, n, pr, co, 0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0) }
+        send(ev(MotionEvent.ACTION_DOWN, from, 1)); send(ev(MotionEvent.ACTION_POINTER_DOWN or (1 shl 8), from, 2)); for (i in 1..12) { send(ev(MotionEvent.ACTION_MOVE, from + (to - from) * i / 12, 2)); SystemClock.sleep(14) }
+        send(ev(MotionEvent.ACTION_POINTER_UP or (1 shl 8), to, 2)); send(ev(MotionEvent.ACTION_UP, to, 1)); ins.waitForIdleSync() }
+    private fun slide(a: Activity, label: String, part: Float) { fun f(v: View): View? = if (v is Slide && v.contentDescription.startsWith(label + " ")) v else if (v is ViewGroup) (0 until v.childCount).firstNotNullOfOrNull { f(v.getChildAt(it)) } else null
+        until("slider $label") { f(a.window.decorView) != null }; val v = f(a.window.decorView)!!
+        ui { v.requestRectangleOnScreen(android.graphics.Rect(0, 0, v.width, v.height), true) }; SystemClock.sleep(250)
+        val p = at(v); val x = p[0] + v.width * 0.6f; drag(x, p[1] + v.height / 2f, x + v.width * part, p[1] + v.height / 2f) }
+
+    private fun editor(img: String, tool: String): EditorActivity { val a = open(EditorActivity::class.java) { putExtra(EditorActivity.EXTRA_URI, assetUri(img)); putExtra(EditorActivity.EXTRA_TOOL, tool) }; settle(a); return a }
+    private fun settle(a: EditorActivity) { until("the editor") { a.view.image != null && a.view.isSettled }; SystemClock.sleep(250); until("the editor") { a.view.isSettled } }
+
+    @Test fun e1_home() { models(); val a = open(MainActivity::class.java) {}; shot("01-home"); ui { a.finish() } }
+
+    @Test fun e2_looksAndAdjust() {
+        val a = editor("china.jpg", "looks"); SystemClock.sleep(5000); shot("02-looks")
+        press(a, "Teal and gold"); settle(a); SystemClock.sleep(1500); shot("03-look-applied")
+        ui { assertEquals(1, a.view.pLayers.size); assertEquals("tealgold", a.view.pLayers[0].lookId) }
+        slide(a, "Strength", -0.15f); settle(a); ui { assertTrue("strength ${a.view.pLayers[0].opacity}", a.view.pLayers[0].opacity < 255) }
+        press(a, "Adjust"); settle(a); slide(a, "Shadows", 0.18f); settle(a); shot("04-adjust-light")
+        ui { assertEquals(2, a.view.pLayers.size); assertTrue(a.view.pLayers[1].grade!![P.SHADOWS] > 0) }
+        press(a, "Color"); shot("05-adjust-color"); press(a, "Curves"); shot("06-curves"); press(a, "Mixer"); shot("07-mixer"); press(a, "Grading"); shot("08-grading"); press(a, "Detail"); shot("09-detail"); press(a, "Effects"); shot("10-effects")
+        press(a, "Undo"); settle(a); ui { assertEquals(1, a.view.pLayers.size) }; press(a, "Undo"); settle(a); ui { assertEquals(255, a.view.pLayers[0].opacity) }; press(a, "Undo"); settle(a); ui { assertEquals(0, a.view.pLayers.size) }
+        press(a, "Redo"); settle(a); ui { assertEquals("tealgold", a.view.pLayers[0].lookId) }
+        val p = at(a.view); pinch(p[0] + a.view.width / 2f, p[1] + a.view.height / 2f, 90f, 330f); settle(a); shot("11-zoomed"); var z = 0f; ui { z = a.view.zoom }; say("pinch zoom reached ${"%.1f".format(z)}x"); assertTrue(z > 2f)
+        press(a, "Save"); shot("12-save"); ui { a.finish() }
+    }
+
+    @Test fun e3_layers() {
+        val a = editor("china.jpg", "layers"); shot("20-layers-empty")
+        ui { a.addPhotos(listOf(asset("chelsea.png"))) }; settle(a); SystemClock.sleep(600); shot("21-layer-photo")
+        val v = a.view; val p = at(v); var x0 = 0f; ui { x0 = v.pLayers[0].cx }
+        var c = floatArrayOf(0f, 0f); ui { c = floatArrayOf(p[0] + v.toViewX(v.pLayers[0].cx), p[1] + v.toViewY(v.pLayers[0].cy)) }
+        drag(c[0], c[1], c[0] + v.width * 0.16f, c[1] + v.height * 0.05f); settle(a); ui { assertTrue("the layer did not move", v.pLayers[0].cx > x0 + 20) }
+        press(a, "Multiply"); settle(a); shot("22-multiply"); ui { assertEquals(Mode.MULTIPLY, v.pLayers[0].mode) }; press(a, "Normal"); settle(a)
+        press(a, "Mask"); press(a, "Hide"); ui { v.brushRadiusImg = 45f; c = floatArrayOf(p[0] + v.toViewX(v.pLayers[0].cx), p[1] + v.toViewY(v.pLayers[0].cy)) }
+        drag(c[0] - 150, c[1] - 30, c[0] + 60, c[1] - 30, steps = 24); settle(a); shot("23-mask-brush")
+        ui { val m = v.pLayers[0].alphaMask!!; assertTrue("nothing was hidden", px(m).any { it and 255 < 30 }) }
+        press(a, "Style"); slide(a, "Shadow", 0.2f); slide(a, "Outline", 0.12f); settle(a); shot("24-style"); ui { assertTrue(v.pLayers[0].shadow > 20 && v.pLayers[0].outline > 10) }
+        press(a, "Place"); shot("25-place"); press(a, "Undo"); press(a, "Undo"); settle(a); ui { assertEquals(0, v.pLayers[0].shadow) }
+        // Crop with layers on: nothing may shift against the photo.
+        press(a, "Crop"); settle(a); shot("26-crop"); ui { v.frameTo(1f); v.cropAngle = 6f }; SystemClock.sleep(200); shot("27-straighten")
+        press(a, "Apply crop"); settle(a); shot("28-cropped"); ui { assertEquals(v.image!!.width, v.image!!.height); assertEquals(6f, v.pLayers[0].rotation, 0.1f) }
+        press(a, "Text"); ui { v.layers.add(TLayer("Beijing", 0.5f, 0.85f, 0.13f, Color.WHITE, 2)); v.selectedLayer = 0 }; ui { a.selectTool("text") }; settle(a); shot("29-text"); ui { a.finish() }
+    }
+
+    @Test fun e4_removeCutoutSelect() {
+        val ai = models(); val a = editor("china.jpg", "remove"); val v = a.view; val p = at(v)
+        ui { v.brushRadiusImg = 20f }; var q = FloatArray(4); ui { q = floatArrayOf(p[0] + v.toViewX(405f), p[1] + v.toViewY(243f), p[0] + v.toViewX(500f), p[1] + v.toViewY(243f)) }
+        drag(q[0], q[1], q[2], q[3]); shot("30-remove-paint"); val was = v.image; press(a, if (ai) "Remove it (AI)" else "Remove it"); until("the fill") { v.image !== was }; settle(a); shot("31-removed")
+        if (ai) { ui { a.selectTool("tap") }; settle(a); ui { q = floatArrayOf(p[0] + v.toViewX(200f), p[1] + v.toViewY(170f)) }; drag(q[0], q[1], q[0], q[1], steps = 1); until("the selection") { v.selectMask != null }; SystemClock.sleep(300); shot("32-select")
+            press(a, "Adjust only this"); settle(a); slide(a, "Exposure", 0.15f); settle(a); shot("33-adjust-selection")
+            ui { a.selectTool("cutout") }; settle(a); press(a, "Subject"); until("the cut") { v.alphaMask != null }; settle(a); shot("34-cutout") }
+        ui { a.selectTool("enlarge") }; shot("35-enlarge"); ui { a.finish() }
+    }
+
+    @Test fun e5_collage() {
+        val u = listOf("china.jpg", "flower.jpg", "coffee.png", "chelsea.png").map { assetUri(it) }
+        val a = open(CollageActivity::class.java) { putExtra(CollageActivity.EXTRA_URIS, (u + u.take(1)).toTypedArray()) }
+        until("the collage") { a.state != null }; SystemClock.sleep(500); shot("40-collage")
+        val v = a.page; val p = at(v); val s0 = a.state!!
+        // Move the first divider.
+        var pt = FloatArray(2); ui { val s = a.state!!; val w: Float; val h: Float; if (v.width / s.shape <= v.height) { w = v.width.toFloat(); h = w / s.shape } else { h = v.height.toFloat(); w = h * s.shape }
+            val u0 = minOf(w, h) / 1000f; val q = Mosaic.seams(Mosaic.parse(s.layout), w, h, s.gap * u0, s.margin * u0)[0]; val ox = p[0] + (v.width - w) / 2; val oy = p[1] + (v.height - h) / 2
+            pt = if (q.split.row) floatArrayOf(ox + q.at, oy + q.area.t + q.area.h * 0.3f, 1f, 0f) else floatArrayOf(ox + q.area.l + q.area.w * 0.3f, oy + q.at, 0f, 1f) }
+        drag(pt[0], pt[1], pt[0] + pt[2] * 110, pt[1] + pt[3] * 110); SystemClock.sleep(300); shot("41-divider"); assertNotEquals("the divider did not move", s0.layout, a.state!!.layout)
+        press(a, "Style"); slide(a, "Round corners", 0.08f); slide(a, "Gaps", 0.1f); shot("42-style"); assertTrue(a.state!!.round > 0)
+        press(a, "Ground"); press(a, "Use a soft photo"); SystemClock.sleep(400); shot("43-ground")
+        press(a, "Undo"); assertFalse(a.state!!.blurGround); press(a, "Redo"); assertTrue(a.state!!.blurGround)
+        // Hold and drop swaps two photos.
+        val order = a.state!!.spots.map { it.photo }; drag(p[0] + v.width * 0.25f, p[1] + v.height * 0.2f, p[0] + v.width * 0.75f, p[1] + v.height * 0.82f, holdMs = 520); SystemClock.sleep(300); val o2 = a.state!!.spots.map { it.photo }
+        shot("44-swapped"); assertNotEquals("nothing was swapped", order, o2); assertEquals(order.sorted(), o2.sorted())
+        press(a, "Photo"); SystemClock.sleep(2500); press(a, "Red filter"); press(a, "This look on every photo"); SystemClock.sleep(2500); shot("45-looks")
+        val out = CollageArt.render(a.state!!, a.photos, 2400, null); keep(Bitmap.createScaledBitmap(out, 1200, 1200 * out.height / out.width, true), "collage-export"); ui { a.finish() }
+    }
+
+    @Test fun e6_collageSheet() {
+        // Every count from 2 to 12, one page each, to judge the layouts by eye.
+        val b = listOf("china.jpg", "flower.jpg", "coffee.png", "chelsea.png").map { asset(it) }; val o = Bitmap.createBitmap(4 * 410, 3 * 410, Bitmap.Config.ARGB_8888); val c = Canvas(o); c.drawColor(Color.rgb(40, 40, 44))
+        for (n in 2..12) { val ph = (0 until n).map { b[it % 4] }; val (l, r) = Mosaic.best(ph.map { it.width / it.height.toFloat() }, 1f); val s = CollageState(l, r.map { val f = CollageArt.interest(ph[it]); Spot(it, 1f, f.x, f.y) }, round = if (n % 2 == 0) 12 else 0, slant = if (n == 3) 40 else 0, shadow = if (n % 3 == 0) 50 else 0, ground = if (n % 2 == 0) Color.WHITE else Color.rgb(16, 15, 19))
+            c.drawBitmap(CollageArt.render(s, ph, 400, null), ((n - 2) % 4) * 410f + 5, ((n - 2) / 4) * 410f + 5, null) }
+        keep(o, "collage-2-to-12")
+    }
+
+    @Test fun e7_batch() {
+        val u = listOf("china.jpg", "flower.jpg", "coffee.png", "chelsea.png").map { assetUri(it) }; val all = (0 until 12).map { u[it % 4] }
+        val a = open(BatchActivity::class.java) { putExtra(BatchActivity.EXTRA_URIS, all.toTypedArray()) }; until("the batch") { find(a.window.decorView, "12 photos") != null }; SystemClock.sleep(2500); shot("50-batch")
+        press(a, "Harbor 400"); SystemClock.sleep(3500); shot("51-batch-look"); press(a, "Shape"); press(a, "4:5"); SystemClock.sleep(2500); shot("52-batch-shape")
+        fun count(): Int = app.contentResolver.query(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf("_id"), "_display_name LIKE 'Candor_%'", null, null)!!.use { it.count }
+        val n0 = count(); val t = SystemClock.elapsedRealtime(); press(a, "Save all"); val end = t + 120_000; while (count() < n0 + 12 && SystemClock.elapsedRealtime() < end) SystemClock.sleep(200)
+        val got = count() - n0; say("batch: $got of 12 photos saved in ${SystemClock.elapsedRealtime() - t} ms (640 px test photos)"); SystemClock.sleep(800); shot("53-batch-saved"); assertEquals(12, got); ui { a.finish() }
+    }
+
+    @Test fun e8_exportIsWhatWasEdited() {
+        val b = asset("coffee.png"); val s = Scene(b, stack(b)); val f = Compositor.full(s); val uri = Photos.save(app, f, "Candor_test_${System.currentTimeMillis()}", Photos.Format.PNG)!!
+        val back = Photos.decode(app, uri)!!; assertTrue("the saved PNG differs from the edit", back.sameAs(f) || px(back).contentEquals(px(f))); app.contentResolver.delete(uri, null, null)
+        // Rotated camera files come in upright.
+        val m = Photos.orientation(android.media.ExifInterface.ORIENTATION_ROTATE_90); val p = floatArrayOf(1f, 0f); m.mapPoints(p); assertEquals(0f, p[0], 1e-3f); assertEquals(1f, p[1], 1e-3f)
+        val l = Photos.decode(app, Uri.fromFile(File(app.cacheDir, "wide.jpg").apply { FileOutputStream(this).use { big(6000, 3000).compress(Bitmap.CompressFormat.JPEG, 90, it) } }))!!
+        say("a 6000x3000 photo opens at ${l.width}x${l.height}"); assertEquals(4096, l.width)
+    }
+}
