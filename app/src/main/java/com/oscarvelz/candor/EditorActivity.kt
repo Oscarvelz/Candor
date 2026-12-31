@@ -275,7 +275,7 @@ class EditorActivity : Desk() {
             "cutout" -> view.setCut(null)
             "mask" -> leaveMask()
             "blur" -> { blurPreview = null; view.taps.clear() }
-            "remove" -> view.clearMask()
+            "remove" -> { view.clearMask(); view.copying = false; view.copyFrom = null; view.copyShift = null }
             "move" -> { view.moveScale = 1f; view.moveDx = 0f; view.moveDy = 0f; view.moveRot = 0f; view.moveGround = null }
             "crop" -> { folded?.let { show(it) }; view.cropAngle = 0f; view.cropRatio = null; view.image?.let { view.cropRect = RectF(0f, 0f, it.width.toFloat(), it.height.toFloat()) } }
             "layers" -> { view.layerBrush = 0; several = false; view.picked.clear() }
@@ -1177,15 +1177,34 @@ class EditorActivity : Desk() {
     private var autoRemove = false
 
     private fun showRemovePanel() {
+        view.copying = removeHow != "remove"
+        if (removeHow != "remove") { healPanel(); return }
         val ai = Pack.has(this, Pack.LAMA)
         panelStart("Remove", "Paint over what should disappear. Two fingers zoom in on small marks.", headBtn("Clear") { view.clearMask() })
-        section("Brush"); brushSliders(false)
+        removeRow(); section("Brush"); brushSliders(false)
         if (ai) row(btn("From nearby") { removePainted(false) }, btn("Remove it (AI)", true) { removePainted(true) })
         else row(btn("Remove it", true) { removePainted(false) })
         note(if (ai) "AI invents what was behind and suits people and objects. From nearby copies real texture around the mark and suits spots, wires and even ground."
             else "Fills with real texture from around the mark. The AI pack, on the home screen, adds a second way for large objects.")
         row(btn(if (autoRemove) "Remove on lift: on" else "Remove on lift: off") { autoRemove = !autoRemove; showRemovePanel() })
         view.onStrokeEnd = { if (autoRemove && view.maskHasPaint()) removePainted(ai) }
+    }
+
+    private var removeHow = "remove"
+    private fun removeRow() = pickRow(listOf("remove" to "Remove", "heal" to "Heal", "clone" to "Clone"), removeHow) { removeHow = it; view.clearMask(); view.copyShift = null; showRemovePanel() }
+
+    /** Both cover a spot with real pixels of this photo the moment the finger lifts. */
+    private fun healPanel() {
+        val heal = removeHow == "heal"
+        panelStart(if (heal) "Heal" else "Clone", if (heal) "Paint over a spot: texture comes from a place that fits, light and color stay as they are here." else if (view.copyFrom == null) "Choose the place to copy from, then paint." else "Paint. The cross shows where it copies from.")
+        removeRow(); section("Brush"); brushSliders(false)
+        slide("Soft edge", 0, 100, (view.brushSoft * 100).toInt(), 35) { view.brushSoft = it / 100f }
+        row(btn(if (view.copyFrom == null) "Choose the source" else "Another source", !heal && view.copyFrom == null) { toast("Tap the place to copy from"); view.pickOnce = { p -> view.copyFrom = p; view.copyShift = null; showRemovePanel(); view.invalidate() } },
+            *(if (heal && view.copyFrom != null) arrayOf<View>(btn("Find it for me") { view.copyFrom = null; view.copyShift = null; showRemovePanel(); view.invalidate() }) else emptyArray()))
+        view.onStrokeEnd = { if (view.maskHasPaint()) { val m = Imaging.copy(view.mask!!)
+            if (!heal && view.copyFrom == null) { view.clearMask(); toast("Choose the place to copy from first") } else { val src = view.image!!; val o = view.copyShift; val soft = view.brushSoft; pushHistory(if (heal) "Heal" else "Clone")
+                runWork(if (heal) "Healing" else "Cloning", onFail = { history.drop(); refreshHistoryButtons(); view.clearMask() }) { val r = Imaging.heal(src, m, o, heal, soft)
+                    if (r == null) runOnUiThread { history.drop(); refreshHistoryButtons(); view.clearMask(); toast(if (o == null) "No place that fits was found. Choose a source, or use Remove" else "The source lies outside the photo") } else land(r.first) { view.clearMask(); showPanel() } } } } }
     }
 
     private fun removePainted(ai: Boolean) {

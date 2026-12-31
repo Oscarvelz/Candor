@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.Paint
+import android.graphics.PointF
 import android.graphics.Rect
 import com.oscarvelz.candor.engine.Fill
 import com.oscarvelz.candor.engine.Matte
@@ -83,6 +84,24 @@ object Imaging {
         val filled = Bitmap.createBitmap(f, w, h, Bitmap.Config.ARGB_8888)
         val soft = FloatArray(w * h) { if (d[it] <= reach) 1f else 0f }
         return patch(src, r, filled, soft, w, h)
+    }
+
+    /** Cover the painted part with pixels from [dx], [dy] away, or from the best place found when that is null. */
+    fun heal(src: Bitmap, maskBmp: Bitmap, shift: PointF?, heal: Boolean, soft: Float): Pair<Bitmap, PointF>? {
+        val box = paintBounds(src, maskBmp) ?: return null; val off = shift ?: run {
+            val s = Mips.fit(src, 640); val w = s.width; val h = s.height; val p = IntArray(w * h); s.getPixels(p, 0, w, 0, 0, w, h); val m = Bitmap.createScaledBitmap(maskBmp, w, h, true); val q = IntArray(w * h); m.getPixels(q, 0, w, 0, 0, w, h)
+            val a = com.oscarvelz.candor.engine.Heal.find(p, w, h, BooleanArray(w * h) { q[it] ushr 24 > 40 }) ?: return null; PointF(a[0] * src.width / w.toFloat(), a[1] * src.height / h.toFloat()) }
+        val dx = Math.round(off.x); val dy = Math.round(off.y); val edge = 0.75f + soft * min(box.width(), box.height()) * 0.16f; val g = (edge * 3 + 6 + max(src.width, src.height) / 400f).toInt()
+        val r = Rect(max(0, box.left - g), max(0, box.top - g), min(src.width, box.right + g), min(src.height, box.bottom + g)); val w = r.width(); val h = r.height(); if (w.toLong() * h > 9_000_000L) return null
+        val m = maskIn(src, maskBmp, r, w, h); com.oscarvelz.candor.engine.Planes.gauss(m, w, h, edge); for (i in m.indices) if (m[i] < 0.004f) m[i] = 0f
+        val px = IntArray(w * h); src.getPixels(px, 0, w, r.left, r.top, w, h); val x0 = max(0, r.left + dx); val y0 = max(0, r.top + dy); val x1 = min(src.width, r.right + dx); val y1 = min(src.height, r.bottom + dy); if (x1 <= x0 || y1 <= y0) return null
+        val sw = x1 - x0; val sp = IntArray(sw * (y1 - y0)); src.getPixels(sp, 0, sw, x0, y0, sw, y1 - y0)
+        fun plane(s: Int) = FloatArray(w * h) { ((px[it] shr s) and 255) / 255f }
+        val a = plane(16); val b = plane(8); val c = plane(0)
+        com.oscarvelz.candor.engine.Heal.cover(a, b, c, w, h, m, heal) { x, y, o -> val sx = r.left + x + dx - x0; val sy = r.top + y + dy - y0; if (sx < 0 || sy < 0 || sx >= sw || sy >= y1 - y0) false else { val v = sp[sy * sw + sx]; o[0] = ((v shr 16) and 255) / 255f; o[1] = ((v shr 8) and 255) / 255f; o[2] = (v and 255) / 255f; true } }
+        fun q(v: Float) = (v * 255f + 0.5f).toInt()
+        for (i in px.indices) if (m[i] > 0f) px[i] = (px[i] and (255 shl 24)) or (q(a[i]) shl 16) or (q(b[i]) shl 8) or q(c[i])
+        val out = copy(src); out.setPixels(px, 0, w, r.left, r.top, w, h); return out to PointF(dx.toFloat(), dy.toFloat())
     }
 
     /** Where the paint is, in photo pixels. Null when there is none. */

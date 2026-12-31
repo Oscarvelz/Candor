@@ -647,6 +647,16 @@ class DeviceTest {
         val out = Batch.run(app, asset("flower.jpg"), BatchPlan(kit = Kits.copied(app).toString(), look = Grade())); assertTrue(!out.sameAs(asset("flower.jpg"))); Recipes.mine(app).filter { it.name == "My look" }.forEach { Recipes.forget(app, it.id) }
     }
 
+    @Test fun h2_healAndClone() {
+        val a = editor("flower.jpg", "remove"); val v = a.view; val p = at(v); press(a, "Heal"); settle(a); ui { v.brushRadiusImg = 14f }; val b0 = v.image!!
+        fun q(x: Float, y: Float): FloatArray { var r = FloatArray(2); ui { r = floatArrayOf(p[0] + v.toViewX(x), p[1] + v.toViewY(y)) }; return r }
+        val c = q(500f, 200f); drag(c[0], c[1], c[0] + 12, c[1] + 6, steps = 4); until("the healing") { v.image !== b0 && !v.maskHasPaint() }; settle(a); shot("c0-heal"); count(a, "Heal", v); val b1 = v.image!!; assertEquals(b0.getPixel(100, 100), b1.getPixel(100, 100)); assertEquals("a pixel far from the brush changed", b0.getPixel(310, 210), b1.getPixel(310, 210))
+        // Clone: a petal copied onto the leaves, exactly.
+        press(a, "Clone"); settle(a); press(a, "Choose the source"); SystemClock.sleep(300); val s = q(310f, 210f); drag(s[0], s[1], s[0], s[1], steps = 1); until("the source") { v.copyFrom != null }; val from = v.copyFrom!!; ui { v.brushSoft = 0f; v.brushRadiusImg = 14f }; val d = q(540f, 330f); drag(d[0], d[1], d[0] + 2, d[1], steps = 2); until("the clone") { v.image !== b1 && !v.maskHasPaint() }; settle(a); shot("c1-clone")
+        val o = v.copyShift!!; val x = 541; val y = 330; val w = b1.getPixel(Math.round(x + o.x), Math.round(y + o.y)); val g = v.image!!.getPixel(x, y); say("cloned pixel ${Integer.toHexString(g)}, its source ${Integer.toHexString(w)}, source at ${from.x.toInt()}, ${from.y.toInt()}"); assertTrue(abs(Color.red(w) - Color.red(g)) <= 1 && abs(Color.green(w) - Color.green(g)) <= 1 && abs(Color.blue(w) - Color.blue(g)) <= 1)
+        press(a, "Undo"); settle(a); press(a, "Undo"); settle(a); ui { assertTrue(v.image!!.sameAs(b0)); a.finish() }
+    }
+
     /** Press a word in a dialog, as a person would find it. */
     private fun tapText(t: String) { val end = SystemClock.elapsedRealtime() + 8000
         while (SystemClock.elapsedRealtime() < end) { ins.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(t)?.firstOrNull { it.text?.toString().equals(t, true) }?.let { var n: android.view.accessibility.AccessibilityNodeInfo? = it; while (n != null && !n.isClickable) n = n.parent; if (n != null) { n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK); ins.waitForIdleSync(); return } }; SystemClock.sleep(150) }

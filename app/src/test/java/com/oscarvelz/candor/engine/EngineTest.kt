@@ -445,4 +445,18 @@ class EngineTest {
         // Matching a photo to itself changes next to nothing.
         val g = Match.of(p[0], p[0]); val o = floatArrayOf(.5f, .5f, .5f); Lut.Eval(g).run(o, FloatArray(3)); for (c in o) assertEquals(.5f, c, .02f)
     }
+
+    @Test fun healingKeepsTheLight() {
+        // Fine texture on a strong slope of light, a dark mark in the middle, copied from the darker side.
+        val w = 200; val h = 120
+        fun tex(x: Int, y: Int) = (((x * 7 + y * 13) % 5) - 2) * 0.012f
+        fun truth(x: Int, y: Int) = 0.2f + x / 200f * 0.6f + tex(x, y)
+        fun plane() = FloatArray(w * h) { val x = it % w; val y = it / w; if (hypot(x - 120f, y - 60f) < 12) 0.05f else truth(x, y) }
+        val c = FloatArray(w * h) { val d = hypot(it % w - 120f, it / w - 60f); (1f - (d - 14f) / 3f).coerceIn(0f, 1f) }
+        fun err(heal: Boolean): Float { val a = plane(); val b = plane(); val e = plane(); val s = plane(); Heal.cover(a, b, e, w, h, c, heal) { x, y, o -> val q = x - 60; if (q < 0) false else { for (k in 0..2) o[k] = s[y * w + q]; true } }
+            var m = 0f; for (y in 45..75) for (x in 105..135) m = max(m, abs(a[y * w + x] - truth(x, y))); for (i in a.indices) if (c[i] == 0f) assertEquals(s[i], a[i], 0f); return m }
+        val heal = err(true); val clone = err(false); println("a healed mark is off by $heal at most, a cloned one by $clone"); assertTrue(heal < 0.05f); assertTrue(clone > 0.15f)
+        val px = IntArray(w * h) { val x = it % w; val v = if (hypot(x - 60f, it / w - 60f) < 8) 20 else if (x < 100) 120 else 220; (255 shl 24) or (v * 0x010101) }
+        val at = Heal.find(px, w, h, BooleanArray(w * h) { hypot(it % w - 60f, it / w - 60f) < 10 })!!; println("source found at ${at.toList()}"); assertTrue("it came from the other surface", 60 + at[0] < 92)
+    }
 }

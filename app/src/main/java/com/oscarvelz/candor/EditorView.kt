@@ -96,6 +96,10 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     var brushFlow: Int = 255
     var brushRestore: Boolean = false         // CUTOUT: false = erase, true = restore
     var layerBrush: Int = 0                   // 0 = move, 1 = hide, 2 = show
+    /** Heal and clone: the place to copy from, and once a stroke has begun, how far that is from the brush. */
+    var copyFrom: PointF? = null
+    var copyShift: PointF? = null
+    var copying = false
     var mask: Bitmap? = null                  // REMOVE strokes: white on transparent
     var alphaMask: Bitmap? = null             // CUTOUT mask: white keep, black cut
     private var alphaVersion = 0
@@ -299,6 +303,8 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
             EditMode.MASK -> { if (maskHand == 0) drawHandles(canvas) else if (maskHand == 3) for ((p, keep) in taps) drawTap(canvas, toViewX(p.x), toViewY(p.y), keep) }
             else -> {}
         }
+        if (mode == EditMode.REMOVE && copying) (copyShift?.let { o -> brushAt?.let { PointF(it.x + o.x, it.y + o.y) } } ?: copyFrom)?.let { q -> val x = toViewX(q.x); val y = toViewY(q.y); val n = context.dpf(9f)
+            for (pass in 0..1) { line.pathEffect = null; line.color = if (pass == 0) 0x99000000.toInt() else Pal.accentBright; line.strokeWidth = context.dpf(if (pass == 0) 3.2f else 1.6f); canvas.drawLine(x - n, y, x + n, y, line); canvas.drawLine(x, y - n, x, y + n, line); canvas.drawCircle(x, y, brushRadiusImg * vk, line) } }
         brushAt?.let { p ->
             line.color = Pal.accentBright; line.strokeWidth = context.dpf(1.5f); line.pathEffect = null
             val rad = brushRadiusImg * brushWide * vk
@@ -575,6 +581,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
             EditMode.MASK -> { val q = piece ?: return; start(); strokeOn = null; from = q.plate ?: blankPlate(maskLayer!!); erase = (maskHand == 2) != flipped != q.invert }
             else -> { strokeOn = ensureMask(); val m = strokeOn!!; val o = IntArray(m.width); from = Plate.of(m.width, m.height) { y, v -> m.getPixels(o, 0, m.width, 0, y, m.width, 1); for (x in o.indices) v[x] = o[x] ushr 24 }; erase = flipped }
         }
+        if (mode == EditMode.REMOVE && copying && copyShift == null) copyFrom?.let { copyShift = PointF(it.x - p.x, it.y - p.y) }
         strokeW = from.w; strokeH = from.h
         val hard = if (mode == EditMode.REMOVE) 1f else 1f - brushSoft
         stroker = Stroker(from, hard, erase, if (brushEdges && mode != EditMode.REMOVE) guideFor(b) else null)
@@ -676,6 +683,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
 
     private fun down(e: MotionEvent, b: Bitmap) {
         val p = toImage(e.x, e.y)
+        if (pickOnce != null) { return }
         if (brushMode) { strokeWait = p; brushAt = p; invalidate(); return }
         when (mode) {
             EditMode.MASK -> maskGrab(e)
@@ -769,7 +777,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
 
     private fun up(e: MotionEvent, b: Bitmap) {
         val p = toImage(e.x, e.y)
-        if (brushMode) {
+        if (brushMode && pickOnce == null) {
             strokeWait?.let { beginStroke(it, b, pen(max(e.pressure, 0.3f), e.getAxisValue(MotionEvent.AXIS_TILT))) }
             stroker = null; onStrokeEnd?.invoke(); finish(true)
             if (mode == EditMode.MASK) onPieceChanged?.invoke()
