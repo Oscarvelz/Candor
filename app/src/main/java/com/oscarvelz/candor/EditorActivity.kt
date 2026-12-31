@@ -581,12 +581,12 @@ class EditorActivity : Desk() {
 
     private fun mixer(g: Grade) {
         val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        if (g.spots.size < 8) r.addView(TextView(this).apply { text = "Pick"; textSize = 13f; setTextColor(Pal.accentBright); gravity = Gravity.CENTER; padAll(12, 8, 12, 8); contentDescription = "Pick a color from the photo"; background = pressBg(Pal.sunken, Pal.border, 14)
+            setOnClickListener { pickColor("Tap the color to change") { r0, g0, b0 -> val now = adjustLayer()?.grade ?: Grade(); val e = now.only(setOf(Share.LIGHT, Share.COLOR, Share.CURVES)).also { for (x in listOf(P.VIBRANCE, P.SATURATION, P.MONO)) it[x] = 0f }; val c = floatArrayOf(r0, g0, b0); Lut.Eval(e).run(c, FloatArray(3)); val o = FloatArray(3); Guide.lab(c[0], c[1], c[2], o)
+                val n = Grade.Spot(o[0], hypot(o[1], o[2]), ((Math.toDegrees(atan2(o[2], o[1]).toDouble()) + 360) % 360).toFloat()); val t = adjustStart("Pick a color"); t.spots = t.spots + n; spotAt = t.spots.lastIndex; adjustDone(); showPanel() } } })
         for (b in Band.values()) r.addView(swatch(Tracks.lch(0.70f, 0.14f, b.hue), spotAt < 0 && b == band) { band = b; spotAt = -1; showPanel() }.apply { contentDescription = b.label })
         if (spotAt >= g.spots.size) spotAt = -1
         g.spots.forEachIndexed { i, p -> r.addView(swatch(Tracks.lch(p.l, p.c, p.h), spotAt == i) { spotAt = i; showPanel() }.apply { contentDescription = "Picked color ${i + 1}" }) }
-        if (g.spots.size < 8) r.addView(TextView(this).apply { text = "+ Pick"; textSize = 13f; setTextColor(Pal.accentBright); gravity = Gravity.CENTER; padAll(12, 8, 12, 8); contentDescription = "Pick a color from the photo"; background = pressBg(Pal.sunken, Pal.border, 14)
-            setOnClickListener { pickColor("Tap the color to change") { r0, g0, b0 -> val now = adjustLayer()?.grade ?: Grade(); val e = now.only(setOf(Share.LIGHT, Share.COLOR, Share.CURVES)).also { for (x in listOf(P.VIBRANCE, P.SATURATION, P.MONO)) it[x] = 0f }; val c = floatArrayOf(r0, g0, b0); Lut.Eval(e).run(c, FloatArray(3)); val o = FloatArray(3); Guide.lab(c[0], c[1], c[2], o)
-                val n = Grade.Spot(o[0], hypot(o[1], o[2]), ((Math.toDegrees(atan2(o[2], o[1]).toDouble()) + 360) % 360).toFloat()); val t = adjustStart("Pick a color"); t.spots = t.spots + n; spotAt = t.spots.lastIndex; adjustDone(); showPanel() } } })
         put(strip(r), 8)
         if (spotAt >= 0) { val p = g.spots[spotAt]; val at = spotAt
             fun q(name: String, lo: Int, v: Float, rest: Int, colors: IntArray?, set: (Grade.Spot, Float) -> Grade.Spot) = slide(name, lo, 100, v.toInt(), rest, colors, onStart = { adjustStart(name) }, onDone = { adjustDone() }) { x -> adjustLayer()?.grade?.let { k -> k.spots = k.spots.mapIndexed { j, o -> if (j == at) set(o, x.toFloat()) else o } }; view.refresh(true) }
@@ -1010,7 +1010,7 @@ class EditorActivity : Desk() {
             By.DISTANCE -> runWork("Measuring the distances") { val d = Ai.distance(this, src); runOnUiThread { putPiece(Part(by, join, plate = d, p = floatArrayOf(0.55f, 1f, 0.2f))) } }
             By.LAMP -> runWork("Measuring the distances") { val f = Ai.relief(this, src); val p = floatArrayOf(w * 0.72f, h * 0.28f, 0.45f, 0.7f, 0.7f); val q = Part(by, join, plate = f.plate(p), p = p); runOnUiThread { relief = src to f; putPiece(q)
                 // A lamp gives light: strong enough to see at once, and a little warm.
-                if (join == Join.ADD) view.pLayers.firstOrNull { it.id == maskId }?.let { l -> if (l.mask?.parts?.size == 1 && l.grade?.isNeutral == true) { l.grade!![P.EXPOSURE] = 65f; l.grade!![P.TEMP] = 28f; view.maskWash = false; view.refresh(); showMaskPanel() } } } }
+                if (join == Join.ADD) view.pLayers.firstOrNull { it.id == maskId }?.let { l -> if (l.mask?.parts?.size == 1 && l.grade?.isNeutral == true) { l.grade!![P.EXPOSURE] = 75f; l.grade!![P.TEMP] = 30f; view.maskWash = false; view.refresh(); showMaskPanel() } } } }
         }
     }
 
@@ -1040,7 +1040,7 @@ class EditorActivity : Desk() {
         l.mask = l.mask!!.with(parts = l.mask!!.parts + q)
         maskId = l.id; view.maskPart = l.mask!!.parts.lastIndex; joinNext = null; touched()
         view.maskHand = when (q.by) { By.BRUSH -> 1; By.OBJECT -> 3; else -> 0 }
-        val found = first && q.by.reads && q.by != By.OBJECT && l.grade != null
+        val found = first && q.by.reads && q.by != By.OBJECT && q.by != By.LAMP && q.by != By.DISTANCE && l.grade != null
         maskArea = !found; if (found) adjustTab = "Light"
         showMaskPanel(); view.refresh()
         // Show what was found for a moment, then get out of the way of the light.
@@ -1088,6 +1088,10 @@ class EditorActivity : Desk() {
                 lamp("Closer to you", (q.p[2] * 100).toInt(), 45, 2) { it / 100f }
                 lamp("How far it reaches", ((q.p[3] - 0.1f) / 1.5f * 100).toInt(), 40, 3) { 0.1f + it / 100f * 1.5f }
                 lamp("Shadows", (q.p[4] * 100).toInt(), 70, 4) { it / 100f }
+                // A lamp shows best when the rest is not as bright. An ordinary layer, so it can be changed or removed like any other.
+                val room = view.pLayers.firstOrNull { it.kind == Kind.ADJUST && it.name == "Room" && it.mask == null }
+                slide("Darken the rest", 0, 100, -(room?.grade?.get(P.EXPOSURE) ?: 0f).toInt(), 0, onStart = { pushHistory("Darken the rest"); if (view.pLayers.none { it.kind == Kind.ADJUST && it.name == "Room" && it.mask == null } && !full()) { val i = view.pLayers.indexOf(l).coerceAtLeast(0); view.pLayers.add(i, newAdjust("Room", Grade())); view.selectedPLayer = view.pLayers.indexOf(l) } },
+                    onDone = { view.pLayers.firstOrNull { it.name == "Room" && it.mask == null && it.grade?.isNeutral == true }?.let { view.pLayers.remove(it); view.selectedPLayer = view.pLayers.indexOf(l) }; touched(); view.refresh() }) { v -> view.pLayers.firstOrNull { it.kind == Kind.ADJUST && it.name == "Room" && it.mask == null }?.grade?.set(P.EXPOSURE, -v.toFloat()); view.refresh(true) }
             }
             q.by == By.DISTANCE -> {
                 val haze = intArrayOf(Tracks.lch(0.45f, 0.10f, 60f), Tracks.lch(0.80f, 0.05f, 240f))

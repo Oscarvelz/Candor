@@ -26,7 +26,9 @@ class Relief private constructor(val w: Int, val h: Int, private val z: FloatArr
                 if (q > 0f) { open = min(open, 1f - q * soft); if (open <= 0f) { open = 0f; break } } }
             sh[i] = open } }
         if (dark > 0f) Planes.gauss(sh, w, h, max(0.6f, s / 240f))
-        for (i in out.indices) out[i] = (out[i] * (1f - dark * (1f - sh[i]) * 0.94f)).coerceIn(0f, 1f)
+        for (i in out.indices) { val v = out[i] * (1f - dark * (1f - sh[i]) * 0.94f)
+            // Close to the lamp the light levels off instead of burning out.
+            out[i] = 1f - kotlin.math.exp(-2.6f * v) }
         return out
     }
 
