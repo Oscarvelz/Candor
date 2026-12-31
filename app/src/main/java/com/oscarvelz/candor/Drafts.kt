@@ -36,6 +36,20 @@ class Shelf(val dir: File, val ctx: Context) {
         return name
     }
 
+    private val plates = java.util.IdentityHashMap<com.oscarvelz.candor.engine.Plate, String>()
+
+    /** Mask pieces are never changed, only replaced, so each is written once. */
+    @Synchronized fun put(p: com.oscarvelz.candor.engine.Plate): String {
+        plates[p]?.let { if (File(dir, it).exists()) { asked.add(it); return it } }
+        val b = PLayer.bitmapOf(p); val n = put(b); names.remove(b); open.remove(n); plates[p] = n; return n
+    }
+
+    @Synchronized fun plate(name: String): com.oscarvelz.candor.engine.Plate {
+        plates.entries.firstOrNull { it.value == name }?.let { return it.key }
+        val b = BitmapFactory.decodeFile(File(dir, name).absolutePath) ?: throw java.io.IOException("A mask of this draft is missing")
+        return PLayer.plateOf(b).also { plates[it] = name }
+    }
+
     @Synchronized fun get(name: String): Bitmap {
         open[name]?.get()?.let { return it }
         val f = File(dir, name)
@@ -55,7 +69,8 @@ class Shelf(val dir: File, val ctx: Context) {
         val ls = JSONArray(Drafts.playersToJson(s.layers))
         for ((i, l) in s.layers.withIndex()) { val o = ls.getJSONObject(i)
             if (l.kind == Kind.PHOTO) { o.put("px", put(l.bitmap)); if (l.srcBitmap !== l.bitmap) o.put("src", put(l.srcBitmap)) }
-            l.alphaMask?.let { o.put("mask", put(it, l.maskVersion)) } }
+            l.alphaMask?.let { o.put("mask", put(it, l.maskVersion)) }
+            l.mask?.let { m -> o.put("pieces", JSONArray().also { a -> m.parts.forEach { q -> a.put(JSONObject().apply { put("by", q.by.name); put("join", q.join.name); put("inv", q.invert); put("p", JSONArray().also { p -> q.p.forEach { p.put(it.toDouble()) } }); q.plate?.let { put("px", put(it)) } }) } }); o.put("piecesInv", m.invert) } }
         put("layers", ls); put("texts", JSONArray(Drafts.layersToJson(s.texts))); put("sel", s.selected)
     }
 
@@ -64,7 +79,10 @@ class Shelf(val dir: File, val ctx: Context) {
         val a = o.getJSONArray("link"); val m = Matrix().apply { setValues(FloatArray(9) { a.getDouble(it).toFloat() }) }
         val ls = o.getJSONArray("layers"); val out = ArrayList<PLayer>()
         for (i in 0 until ls.length()) try { val x = ls.getJSONObject(i)
-            Drafts.player(ctx, x, { if (x.has("px")) get(x.getString("px")) else null }, { if (x.has("src")) get(x.getString("src")) else null }, { if (x.has("mask")) get(x.getString("mask")) else null })?.let { out.add(it) }
+            Drafts.player(ctx, x, { if (x.has("px")) get(x.getString("px")) else null }, { if (x.has("src")) get(x.getString("src")) else null }, { if (x.has("mask")) get(x.getString("mask")) else null })?.let { l ->
+                x.optJSONArray("pieces")?.let { a -> l.mask = com.oscarvelz.candor.engine.MaskSet((0 until a.length()).map { k -> val q = a.getJSONObject(k); val p = q.getJSONArray("p")
+                    com.oscarvelz.candor.engine.Part(com.oscarvelz.candor.engine.By.valueOf(q.getString("by")), com.oscarvelz.candor.engine.Join.valueOf(q.getString("join")), q.getBoolean("inv"), FloatArray(p.length()) { p.getDouble(it).toFloat() }, if (q.has("px")) plate(q.getString("px")) else null) }, x.optBoolean("piecesInv")) }
+                out.add(l.pieces()) }
         } catch (e: Exception) { /* one damaged layer does not take the others with it */ }
         return EditorState(Ground(raw, c, m), out, Drafts.jsonToLayers(o.getJSONArray("texts").toString()), o.optInt("sel", -1))
     }
@@ -170,7 +188,8 @@ object Drafts {
 
     private fun names(s: JSONObject, into: HashSet<String>) {
         if (s.has("raw")) into.add(s.getString("raw")); val l = s.optJSONArray("layers") ?: return
-        for (i in 0 until l.length()) for (k in listOf("px", "src", "mask")) l.getJSONObject(i).optString(k).takeIf { it.isNotEmpty() }?.let { into.add(it) }
+        for (i in 0 until l.length()) { for (k in listOf("px", "src", "mask")) l.getJSONObject(i).optString(k).takeIf { it.isNotEmpty() }?.let { into.add(it) }
+            l.getJSONObject(i).optJSONArray("pieces")?.let { a -> for (k in 0 until a.length()) a.getJSONObject(k).optString("px").takeIf { it.isNotEmpty() }?.let { into.add(it) } } }
     }
 
     class Opened(val state: EditorState, val first: Bitmap, val versions: List<Version>)
@@ -238,7 +257,7 @@ object Drafts {
             val o = arr.getJSONObject(i)
             val id = o.getLong("id")
             fun pic(n: String): Bitmap? = File(d.dir, n).takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.absolutePath) }
-            player(ctx, o, { pic("pl-$id.png") }, { pic("pl-$id-src.png") }, { pic("pl-$id-mask.png") })?.let { out.add(it) }
+            player(ctx, o, { pic("pl-$id.png") }, { pic("pl-$id-src.png") }, { pic("pl-$id-mask.png") })?.let { out.add(it.pieces()) }
         } catch (e: Exception) { /* next layer */ }
         return out
     }

@@ -29,14 +29,21 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import com.oscarvelz.candor.engine.By
+import com.oscarvelz.candor.engine.Guide
+import com.oscarvelz.candor.engine.MaskSet
+import com.oscarvelz.candor.engine.Part
+import com.oscarvelz.candor.engine.Plate
+import com.oscarvelz.candor.engine.Stroker
 
-enum class EditMode { VIEW, REMOVE, CUTOUT, CROP, TEXT, TAP, MOVE, LAYERS }
+enum class EditMode { VIEW, REMOVE, CUTOUT, CROP, TEXT, TAP, MOVE, LAYERS, MASK }
 
 /**
  * The one canvas of the editor. The picture itself is composed off the UI
  * thread by [Compositor] for exactly the part and size on screen, and this
  * view draws the last finished frame, so a finger never waits for pixels.
- * One finger works, two fingers zoom and pan, in every tool.
+ * One finger works, two fingers zoom and pan, in every tool. Once a pen has
+ * touched the canvas, the pen paints and the fingers only move the photo.
  */
 class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null) : View(ctx, attrs) {
 
@@ -82,6 +89,28 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     var selectMask: Bitmap? = null            // TAP selection: white = selected
     val taps = mutableListOf<Pair<PointF, Boolean>>()
     var onTapPoint: ((PointF) -> Unit)? = null
+
+    /** Brushes stay on the side of an edge they were started on. */
+    var brushEdges = false
+    /** A pen was used on this canvas: fingers stop painting until [fingerPaints] is set. */
+    var penSeen = false; private set
+    var fingerPaints = false
+    var onPenSeen: (() -> Unit)? = null
+
+    // MASK: which piece of the selected layer's mask is in hand.
+    var maskPart = 0
+    /** 0 looks or handles, 1 paint, 2 erase, 3 tap. */
+    var maskHand = 0
+    /** Show what the selected mask covers. */
+    var maskWash = false
+        set(v) { if (field != v) { field = v; refresh() } }
+    private val maskLayer: PLayer? get() = pLayers.getOrNull(selectedPLayer)?.takeIf { mode == EditMode.MASK && it.mask != null }
+    private val piece: Part? get() = maskLayer?.mask?.parts?.getOrNull(maskPart)
+    /** A handle moved or a stroke was painted: the panel may want to follow. */
+    var onPieceChanged: (() -> Unit)? = null
+
+    private fun putPiece(q: Part, live: Boolean = true) { val l = maskLayer ?: return; val m = l.mask!!
+        l.mask = m.with(parts = m.parts.mapIndexed { i, p -> if (i == maskPart) q else p }); refresh(live) }
 
     var moveScale = 1f; var moveDx = 0f; var moveDy = 0f; var moveRot = 0f
     var moveGround: Int? = null
@@ -163,6 +192,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
         return when (mode) {
             EditMode.CUTOUT -> Scene(b, snap, emptyList(), alphaMask, alphaVersion)
             EditMode.MOVE -> Scene(b, snap, emptyList(), null, 0, moveMatrix(b), moveGround)
+            EditMode.MASK -> Scene(b, snap, wash = if (maskWash) pLayers.getOrNull(selectedPLayer)?.id ?: 0L else 0L)
             else -> Scene(b, snap)
         }
     }
@@ -248,11 +278,15 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
             }
             EditMode.TEXT -> drawTextFrame(canvas)
             EditMode.CROP -> drawCrop(canvas)
+            EditMode.MASK -> { if (maskHand == 0) drawHandles(canvas) else if (maskHand == 3) for ((p, keep) in taps) drawTap(canvas, toViewX(p.x), toViewY(p.y), keep) }
             else -> {}
         }
         brushAt?.let { p ->
             line.color = Pal.accentBright; line.strokeWidth = context.dpf(1.5f); line.pathEffect = null
-            canvas.drawCircle(toViewX(p.x), toViewY(p.y), brushRadiusImg * vk, line)
+            val rad = brushRadiusImg * brushWide * vk
+            canvas.drawCircle(toViewX(p.x), toViewY(p.y), rad, line)
+            if (brushSoft > 0.05f && mode != EditMode.REMOVE) { line.alpha = 110; line.strokeWidth = context.dpf(1f); canvas.drawCircle(toViewX(p.x), toViewY(p.y), rad * (1 - brushSoft), line); line.alpha = 255 }
+            if (stroker != null || strokeWait != null) drawLoupe(canvas, p)
         }
         if (guideX != null || guideY != null) {
             line.color = Pal.accent; line.strokeWidth = context.dpf(1f); line.pathEffect = null
@@ -385,39 +419,63 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     private val slop get() = context.dpf(6f)
 
     private val brushMode: Boolean
-        get() = mode == EditMode.REMOVE || mode == EditMode.CUTOUT || (mode == EditMode.LAYERS && layerBrush != 0 && pLayers.getOrNull(selectedPLayer) != null)
+        get() = mode == EditMode.REMOVE || mode == EditMode.CUTOUT || (mode == EditMode.LAYERS && layerBrush != 0 && pLayers.getOrNull(selectedPLayer) != null) ||
+            (mode == EditMode.MASK && (maskHand == 1 || maskHand == 2) && piece?.by?.painted == true)
 
     private fun start() { if (!started) { started = true; onEditStart?.invoke() } }
     private fun finish(changed: Boolean) { if (started) { started = false; onEditEnd?.invoke(changed) } }
 
+    private fun isPen(e: MotionEvent, i: Int = 0) = e.getToolType(i) == MotionEvent.TOOL_TYPE_STYLUS || e.getToolType(i) == MotionEvent.TOOL_TYPE_ERASER
+    /** Side button held, or the eraser end: the brush does the opposite. */
+    private fun isFlipped(e: MotionEvent) = e.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER || e.buttonState and (MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_SECONDARY) != 0
+    /** This finger may only move the photo: a pen does the painting here. */
+    private var panOnly = false
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val b = image ?: return false
         if (showOriginal) return true
-        when (e.actionMasked) {
+        // Some Samsung phones number the actions differently while the pen's button is held.
+        val act = when (e.actionMasked) { 211 -> MotionEvent.ACTION_DOWN; 212 -> MotionEvent.ACTION_UP; 213 -> MotionEvent.ACTION_MOVE; 214 -> MotionEvent.ACTION_CANCEL; else -> e.actionMasked }
+        when (act) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
+                byPen = isPen(e); flipped = byPen && (isFlipped(e) || e.actionMasked == 211); panOnly = !byPen && penSeen && !fingerPaints && brushMode
+                if (byPen) { if (!penSeen) { penSeen = true; onPenSeen?.invoke() }; requestUnbufferedDispatch(e) }
                 downX = e.x; downY = e.y; downT = e.eventTime; dragging = false; pinch = false; started = false
-                down(e, b)
+                if (!panOnly) down(e, b)
             }
-            MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2 && mode != EditMode.CROP) beginPinch(e)
+            // A palm that lands beside the pen is not a second finger.
+            MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2 && mode != EditMode.CROP && !byPen && !isPen(e, 1)) beginPinch(e)
             MotionEvent.ACTION_MOVE -> if (pinch) { if (e.pointerCount >= 2) movePinch(e) } else if (!lifted) {
-                if (!dragging && hypot(e.x - downX, e.y - downY) > slop) dragging = true
-                move(e, b)
+                if (!dragging && hypot(e.x - downX, e.y - downY) > (if (byPen) slop / 3 else slop)) dragging = true
+                if (panOnly) { if (dragging) pan(e, b) } else move(e, b)
             }
             MotionEvent.ACTION_POINTER_UP -> if (pinch) { lifted = true; endPinch() }
-            MotionEvent.ACTION_UP -> { if (!pinch && !lifted) up(e, b); lifted = false; pinch = false; clean() }
+            MotionEvent.ACTION_UP -> { if (!pinch && !lifted) { if (panOnly) tapZoom(e) else up(e, b) }; lifted = false; pinch = false; clean() }
             MotionEvent.ACTION_CANCEL -> { finish(true); lifted = false; pinch = false; clean() }
         }
         return true
     }
+
+    /** The brush shows its size under a pen that is near the screen but not on it. */
+    override fun onHoverEvent(e: MotionEvent): Boolean {
+        if (!brushMode || image == null) return super.onHoverEvent(e)
+        if (isPen(e) && !penSeen) { penSeen = true; onPenSeen?.invoke() }
+        brushWide = 1f; brushAt = if (e.actionMasked == MotionEvent.ACTION_HOVER_EXIT) null else toImage(e.x, e.y); invalidate(); return true
+    }
+
+    private fun tapZoom(e: MotionEvent) {
+        if (dragging || e.eventTime - downT >= 350) return
+        if (e.eventTime - lastTapT < 300) { if (zoom > 1.05f) resetZoom() else zoomTo(max(1f, fitK * 2.6f), e.x, e.y); refresh(); lastTapT = 0 } else lastTapT = e.eventTime
+    }
     private var lifted = false
 
-    private fun clean() { guideX = null; guideY = null; brushAt = null; strokeLast = null; strokeWait = null; grab = 0; invalidate() }
+    private fun clean() { guideX = null; guideY = null; brushAt = null; strokeLast = null; strokeWait = null; stroker = null; strokeOn = null; held = null; brushWide = 1f; grab = 0; invalidate() }
 
     private fun beginPinch(e: MotionEvent) {
         // The first finger had not painted yet: it was the start of a pinch, not a stroke.
         strokeWait = null; brushAt = null
-        if (strokeLast != null) { strokeLast = null; onStrokeEnd?.invoke(); finish(true) }
+        if (strokeLast != null) { strokeLast = null; stroker = null; onStrokeEnd?.invoke(); finish(true) }; if (grab != 0 && mode == EditMode.MASK) { grab = 0; finish(true) }
         pinch = true
         val x0 = e.getX(0); val y0 = e.getY(0); val x1 = e.getX(1); val y1 = e.getY(1)
         pd0 = max(hypot(x1 - x0, y1 - y0), 1f); pa0 = atan2(y1 - y0, x1 - x0); pmx = (x0 + x1) / 2; pmy = (y0 + y1) / 2
@@ -459,47 +517,133 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
 
     // --- brush ---
 
-    private fun strokeTo(p: PointF, b: Bitmap) {
-        val from = strokeLast ?: p
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
-        val c: Canvas; val a: PointF; val z: PointF; val r: Float
+    private var stroker: Stroker? = null
+    /** Where the stroke lands: the plate it started on, or the picture its pixels are copied to. */
+    private var strokeOn: Bitmap? = null
+    private var strokeW = 1; private var strokeH = 1
+    private var brushWide = 1f
+    private var byPen = false; private var flipped = false
+
+    /** Pressure widens the line and a leaning pen paints broader, as a pencil does. A finger always paints full. */
+    private fun pen(pressure: Float, tilt: Float): Float = if (!byPen) 1f else (0.22f + 0.78f * pressure.coerceIn(0f, 1f).let { Math.sqrt(it.toDouble()).toFloat() }) * (1f + 0.7f * (tilt / 1.2f).coerceIn(0f, 1f).let { it * it })
+
+    private fun strokeTo(p: PointF, b: Bitmap, wide: Float = 1f) {
+        val k = stroker ?: return; val x: Float; val y: Float; val r: Float
+        brushWide = wide
         when (mode) {
-            EditMode.LAYERS -> {
-                val l = pLayers[selectedPLayer]; val m = l.alphaMask ?: return
-                c = Canvas(m)
-                val k = m.width / l.lw.toFloat()
-                a = l.toLocal(from.x, from.y).apply { x *= k; y *= k }; z = l.toLocal(p.x, p.y).apply { x *= k; y *= k }
-                r = brushRadiusImg / max(l.scale, 0.001f) * k
-                paint.color = if (layerBrush == 1) Color.BLACK else Color.WHITE
-                l.maskTouched()
-            }
-            else -> {
-                val m = if (mode == EditMode.REMOVE) ensureMask() else ensureAlphaMask()
-                c = Canvas(m); val k = m.width / b.width.toFloat()
-                a = PointF(from.x * k, from.y * k); z = PointF(p.x * k, p.y * k); r = brushRadiusImg * k
-                paint.color = if (mode == EditMode.CUTOUT && !brushRestore) Color.BLACK else Color.WHITE
-                alphaVersion++
-            }
+            EditMode.LAYERS, EditMode.MASK -> { val l = pLayers.getOrNull(selectedPLayer) ?: return; val q = l.toLocal(p.x, p.y); x = q.x / l.lw * strokeW; y = q.y / l.lh * strokeH; r = brushRadiusImg * wide / max(l.scale, 0.001f) * strokeW / l.lw }
+            else -> { x = p.x / b.width * strokeW; y = p.y / b.height * strokeH; r = brushRadiusImg * wide * strokeW / b.width }
         }
-        if (mode != EditMode.REMOVE) {
-            paint.alpha = brushFlow
-            val soft = r * brushSoft
-            if (soft > 0.7f) paint.maskFilter = BlurMaskFilter(soft * 0.7f, BlurMaskFilter.Blur.NORMAL)
-            paint.strokeWidth = max(1f, (r - soft * 0.6f) * 2)
-        } else paint.strokeWidth = max(1f, r * 2)
-        // A dot is a line of no length; Skia needs it to be a hair long.
-        c.drawLine(a.x, a.y, if (a.x == z.x && a.y == z.y) z.x + 0.01f else z.x, z.y, paint)
         strokeLast = p
-        if (mode != EditMode.REMOVE) refresh(true) else invalidate()
+        val d = k.to(x, y, r, brushFlow / 255f) ?: return
+        val on = strokeOn
+        if (on != null) {
+            val w = d[2] - d[0]; val h = d[3] - d[1]; val o = IntArray(w * h); val clear = mode == EditMode.REMOVE
+            for (j in 0 until h) for (i in 0 until w) { val v = k.at(d[0] + i, d[1] + j); o[j * w + i] = if (clear) (v shl 24) or 0xFFFFFF else (255 shl 24) or (v * 0x010101) }
+            on.setPixels(o, 0, w, d[0], d[1], w, h)
+            if (mode == EditMode.LAYERS) pLayers[selectedPLayer].maskTouched() else alphaVersion++
+        } else piece?.let { putPiece(it.with(plate = k.plate())) }
+        if (mode == EditMode.REMOVE) invalidate() else refresh(true)
     }
 
-    private fun beginStroke(p: PointF, b: Bitmap) {
+    private fun beginStroke(p: PointF, b: Bitmap, wide: Float) {
+        val from: Plate; val erase: Boolean
         when (mode) {
-            EditMode.LAYERS -> { start(); pLayers[selectedPLayer].ownMask() }
-            EditMode.CUTOUT -> alphaMask = Imaging.copy(ensureAlphaMask())
-            else -> {}
+            EditMode.LAYERS -> { val l = pLayers[selectedPLayer]; start(); strokeOn = l.ownMask(); from = PLayer.plateOf(strokeOn!!); erase = (layerBrush == 1) != flipped }
+            EditMode.CUTOUT -> { alphaMask = Imaging.copy(ensureAlphaMask()); strokeOn = alphaMask; from = PLayer.plateOf(strokeOn!!); erase = !brushRestore != flipped }
+            EditMode.MASK -> { val q = piece ?: return; start(); strokeOn = null; from = q.plate ?: blankPlate(maskLayer!!); erase = (maskHand == 2) != flipped != q.invert }
+            else -> { strokeOn = ensureMask(); val m = strokeOn!!; val o = IntArray(m.width); from = Plate.of(m.width, m.height) { y, v -> m.getPixels(o, 0, m.width, 0, y, m.width, 1); for (x in o.indices) v[x] = o[x] ushr 24 }; erase = flipped }
         }
-        strokeTo(p, b)
+        strokeW = from.w; strokeH = from.h
+        val hard = if (mode == EditMode.REMOVE) 1f else 1f - brushSoft
+        stroker = Stroker(from, hard, erase, if (brushEdges && mode != EditMode.REMOVE) guideFor(b) else null)
+        strokeTo(p, b, wide)
+    }
+
+    fun blankPlate(l: PLayer): Plate { val k = min(1f, 3072f / max(l.lw, l.lh)); return Plate(max(1, (l.lw * k).toInt()), max(1, (l.lh * k).toInt())) }
+
+    private var guideKey = 0L; private var guide: Guide? = null
+    /** The colors under the brush, in the mask's own space. */
+    private fun guideFor(b: Bitmap): Guide {
+        val l = if (mode == EditMode.LAYERS || mode == EditMode.MASK) pLayers.getOrNull(selectedPLayer) else null
+        val key = System.identityHashCode(b) * 31L + (l?.let { (it.cx * 7 + it.cy * 13 + it.scale * 1000 + it.rotation).toBits() + it.id } ?: 0L)
+        guide?.let { if (guideKey == key) return it }
+        val lw = l?.lw ?: b.width; val lh = l?.lh ?: b.height; val k = min(1f, 1400f / max(lw, lh)); val w = max(1, (lw * k).toInt()); val h = max(1, (lh * k).toInt())
+        val t = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); val c = Canvas(t); c.scale(w / lw.toFloat(), h / lh.toFloat())
+        if (l != null && l.kind == Kind.PHOTO) c.drawBitmap(Mips.forScale(l.bitmap, k), null, RectF(0f, 0f, lw.toFloat(), lh.toFloat()), filter)
+        else { l?.let { c.concat(it.inverse()) }; c.drawBitmap(Mips.forScale(b, k * (l?.scale ?: 1f)), null, RectF(0f, 0f, b.width.toFloat(), b.height.toFloat()), filter) }
+        val p = IntArray(w * h); t.getPixels(p, 0, w, 0, 0, w, h)
+        return Guide.of(p, w, h).also { guide = it; guideKey = key }
+    }
+
+    /** A magnified look at what the finger covers, in the corner away from it. */
+    private fun drawLoupe(c: Canvas, p: PointF) {
+        val f = frame ?: return; val x = toViewX(p.x); val y = toViewY(p.y); val rad = context.dpf(46f); val m = context.dpf(12f)
+        val left = x > width / 2f || y > height * 0.55f; val cx = if (left) rad + m else width - rad - m; val cy = rad + m
+        if (hypot(x - cx, y - cy) < rad * 1.9f && byPen) return
+        val z = 2.4f; c.save(); clipPath.rewind(); clipPath.addCircle(cx, cy, rad, android.graphics.Path.Direction.CW); c.clipPath(clipPath); c.drawColor(Pal.bgDeep)
+        c.translate(cx - x * z, cy - y * z); c.scale(z, z)
+        val s = vk / f.k; c.drawBitmap(f.bmp, null, RectF(vx - f.x * s, vy - f.y * s, vx - f.x * s + width * s, vy - f.y * s + height * s), filter)
+        if (mode == EditMode.REMOVE) mask?.let { c.drawBitmap(it, null, picRect(), tint(Pal.maskRed, 130)) }
+        line.color = Pal.accentBright; line.strokeWidth = context.dpf(0.6f); line.pathEffect = null; c.drawCircle(x, y, brushRadiusImg * brushWide * vk, line)
+        c.restore(); line.color = Pal.accent; line.strokeWidth = context.dpf(1.5f); c.drawCircle(cx, cy, rad, line)
+    }
+    private val clipPath = android.graphics.Path()
+
+    // --- handles of a gradient ---
+
+    private fun side(l: PLayer) = max(l.lw, l.lh).toFloat()
+    private fun onView(l: PLayer, x: Float, y: Float): PointF { val q = l.toBase(x * side(l), y * side(l)); return PointF(toViewX(q.x), toViewY(q.y)) }
+    private fun inPiece(l: PLayer, p: PointF): PointF { val q = l.toLocal(p.x, p.y); return PointF(q.x / side(l), q.y / side(l)) }
+
+    /** The points to hold: for a linear gradient start, end, middle; for a radial one middle, width, height. */
+    private fun knobs(l: PLayer, q: Part): List<PointF> = when {
+        q.by == By.LINEAR && q.p.size >= 4 -> listOf(onView(l, q.p[0], q.p[1]), onView(l, q.p[2], q.p[3]), onView(l, (q.p[0] + q.p[2]) / 2, (q.p[1] + q.p[3]) / 2))
+        q.by == By.RADIAL && q.p.size >= 6 -> { val c = cos(q.p[4]); val s = sin(q.p[4]); listOf(onView(l, q.p[0], q.p[1]), onView(l, q.p[0] + c * q.p[2], q.p[1] + s * q.p[2]), onView(l, q.p[0] - s * q.p[3], q.p[1] + c * q.p[3])) }
+        else -> emptyList()
+    }
+
+    private fun drawHandles(c: Canvas) {
+        val l = maskLayer ?: return; val q = piece ?: return; val k = knobs(l, q); if (k.isEmpty()) return
+        fun stroke(d: () -> Unit) { line.pathEffect = null; line.color = 0x99000000.toInt(); line.strokeWidth = context.dpf(3f); d(); line.color = Pal.accentBright; line.strokeWidth = context.dpf(1.3f); d() }
+        if (q.by == By.LINEAR) {
+            val dx = k[1].x - k[0].x; val dy = k[1].y - k[0].y; val n = max(1f, hypot(dx, dy)); val ux = -dy / n * 4000; val uy = dx / n * 4000
+            c.save(); c.clipRect(picRect())
+            for (p in k.take(2)) stroke { c.drawLine(p.x - ux, p.y - uy, p.x + ux, p.y + uy, line) }
+            c.restore(); stroke { c.drawLine(k[0].x, k[0].y, k[1].x, k[1].y, line) }
+            knob(c, k[0].x, k[0].y); solid.color = Pal.bgDeep; c.drawCircle(k[1].x, k[1].y, context.dpf(10f), solid); stroke { c.drawCircle(k[1].x, k[1].y, context.dpf(9f), line) }
+            solid.color = Pal.accentBright; c.drawCircle(k[2].x, k[2].y, context.dpf(5f), solid)
+        } else {
+            for (f in listOf(1f, 1f - q.p[5].coerceIn(0f, 1f))) if (f > 0.02f) stroke { clipPath.rewind(); val cc = cos(q.p[4]); val ss = sin(q.p[4])
+                for (i in 0..72) { val t = i * Math.PI.toFloat() / 36; val a = cos(t) * q.p[2] * f; val b = sin(t) * q.p[3] * f; val p = onView(l, q.p[0] + a * cc - b * ss, q.p[1] + a * ss + b * cc); if (i == 0) clipPath.moveTo(p.x, p.y) else clipPath.lineTo(p.x, p.y) }
+                if (f != 1f) line.pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f); c.drawPath(clipPath, line); line.pathEffect = null }
+            solid.color = Pal.accentBright; c.drawCircle(k[0].x, k[0].y, context.dpf(6f), solid); knob(c, k[1].x, k[1].y); knob(c, k[2].x, k[2].y)
+        }
+    }
+
+    private var held: Part? = null; private var heldAt = PointF()
+
+    private fun maskGrab(e: MotionEvent) {
+        val l = maskLayer ?: return; val q = piece ?: return; if (q.by != By.LINEAR && q.by != By.RADIAL) return
+        val k = knobs(l, q); val near = k.indices.minByOrNull { hypot(e.x - k[it].x, e.y - k[it].y) }
+        heldAt = inPiece(l, toImage(e.x, e.y)); held = q
+        grab = if (near != null && hypot(e.x - k[near].x, e.y - k[near].y) < context.dpf(30f)) near + 1
+            // Anywhere on the line, or inside the oval, moves the whole thing. A piece not placed yet is drawn where the finger goes.
+            else if (k.isEmpty()) 9 else if (q.by == By.RADIAL && hypot(((heldAt.x - q.p[0]) * cos(q.p[4]) + (heldAt.y - q.p[1]) * sin(q.p[4])) / q.p[2], ((heldAt.y - q.p[1]) * cos(q.p[4]) - (heldAt.x - q.p[0]) * sin(q.p[4])) / q.p[3]) < 1f) 1 else 0
+    }
+
+    private fun maskDrag(p0: PointF) {
+        val l = maskLayer ?: return; val q = held ?: return; start(); val p = inPiece(l, p0); val o = q.p.copyOf()
+        if (grab == 9) { putPiece(q.with(p = if (q.by == By.LINEAR) floatArrayOf(heldAt.x, heldAt.y, p.x, p.y) else floatArrayOf(heldAt.x, heldAt.y, max(0.01f, abs(p.x - heldAt.x)), max(0.01f, abs(p.y - heldAt.y)), 0f, 0.5f))); return }
+        if (q.by == By.LINEAR) {
+            if (grab == 3) { val dx = p.x - heldAt.x; val dy = p.y - heldAt.y; o[0] += dx; o[1] += dy; o[2] += dx; o[3] += dy }
+            else { val i = (grab - 1) * 2; val j = 2 - i; var a = Math.toDegrees(atan2((p.y - o[j + 1]).toDouble(), (p.x - o[j]).toDouble())).toFloat(); val n = hypot(p.x - o[j], p.y - o[j + 1]); a = Math.toRadians(catchAngle(a).toDouble()).toFloat(); o[i] = o[j] + cos(a) * n; o[i + 1] = o[j + 1] + sin(a) * n }
+        } else when (grab) {
+            1 -> { o[0] += p.x - heldAt.x; o[1] += p.y - heldAt.y }
+            2 -> { val dx = p.x - o[0]; val dy = p.y - o[1]; o[2] = max(0.01f, hypot(dx, dy)); o[4] = Math.toRadians(catchAngle(Math.toDegrees(atan2(dy, dx).toDouble()).toFloat()).toDouble()).toFloat() }
+            3 -> { val dx = p.x - o[0]; val dy = p.y - o[1]; o[3] = max(0.01f, abs(dy * cos(o[4]) - dx * sin(o[4]))) }
+        }
+        putPiece(q.with(p = o))
     }
 
     // --- one finger ---
@@ -508,6 +652,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
         val p = toImage(e.x, e.y)
         if (brushMode) { strokeWait = p; brushAt = p; invalidate(); return }
         when (mode) {
+            EditMode.MASK -> maskGrab(e)
             EditMode.CROP -> grab = cropGrab(e.x, e.y).also { rawX = p.x; rawY = p.y }
             EditMode.LAYERS -> {
                 val l = pLayers.getOrNull(selectedPLayer)
@@ -551,16 +696,18 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
         val p = toImage(e.x, e.y)
         if (brushMode) {
             brushAt = p
-            strokeWait?.let { w -> if (dragging || e.eventTime - downT > 90) { beginStroke(w, b); strokeWait = null } }
-            if (strokeLast != null) {
+            // A pen cannot be the start of a pinch, so it paints at once.
+            strokeWait?.let { w -> if (byPen || dragging || e.eventTime - downT > 90) { beginStroke(w, b, pen(e.pressure, e.getAxisValue(MotionEvent.AXIS_TILT))); strokeWait = null } }
+            if (stroker != null) {
                 // Every point the screen sampled, so a fast stroke stays round.
-                for (h in 0 until e.historySize) strokeTo(toImage(e.getHistoricalX(h), e.getHistoricalY(h)), b)
-                strokeTo(p, b)
+                for (h in 0 until e.historySize) strokeTo(toImage(e.getHistoricalX(h), e.getHistoricalY(h)), b, pen(e.getHistoricalPressure(h), e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, h)))
+                strokeTo(p, b, pen(e.pressure, e.getAxisValue(MotionEvent.AXIS_TILT)))
             }
             invalidate(); return
         }
         if (!dragging) return
         when (mode) {
+            EditMode.MASK -> if (grab != 0) maskDrag(p) else pan(e, b)
             EditMode.CROP -> if (grab != 0) dragCrop(p, b)
             EditMode.MOVE -> { moveDx += (e.x - downX) / vk; moveDy += (e.y - downY) / vk; downX = e.x; downY = e.y; refresh(true) }
             EditMode.LAYERS -> {
@@ -597,18 +744,20 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
     private fun up(e: MotionEvent, b: Bitmap) {
         val p = toImage(e.x, e.y)
         if (brushMode) {
-            strokeWait?.let { beginStroke(it, b) }
-            onStrokeEnd?.invoke(); finish(true)
+            strokeWait?.let { beginStroke(it, b, pen(max(e.pressure, 0.3f), e.getAxisValue(MotionEvent.AXIS_TILT))) }
+            stroker = null; onStrokeEnd?.invoke(); finish(true)
+            if (mode == EditMode.MASK) onPieceChanged?.invoke()
             if (mode != EditMode.REMOVE) refresh()
             return
         }
         val tap = !dragging && e.eventTime - downT < 350
-        if (tap && mode == EditMode.TAP) {
+        if (mode == EditMode.MASK && started) { finish(true); onPieceChanged?.invoke(); refresh(); return }
+        if (tap && (mode == EditMode.TAP || (mode == EditMode.MASK && (maskHand == 3 || piece?.by == By.COLOR || piece?.by == By.LIGHT)))) {
             // A tap on the empty band around the photo selects nothing.
             if (p.x >= 0f && p.y >= 0f && p.x < b.width && p.y < b.height) onTapPoint?.invoke(p)
             return
         }
-        if (tap && (mode == EditMode.VIEW || mode == EditMode.LAYERS || mode == EditMode.TEXT) && e.eventTime - lastTapT < 300) {
+        if (tap && (mode == EditMode.VIEW || mode == EditMode.LAYERS || mode == EditMode.TEXT || mode == EditMode.MASK) && e.eventTime - lastTapT < 300) {
             if (zoom > 1.05f) resetZoom() else zoomTo(max(1f, fitK * 2.6f), e.x, e.y)
             refresh(); lastTapT = 0; return
         }

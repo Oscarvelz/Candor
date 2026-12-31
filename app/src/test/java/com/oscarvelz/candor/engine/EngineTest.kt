@@ -242,7 +242,7 @@ class EngineTest {
         // A mask that is 6 px off must land on the real edge.
         val w = 200; val h = 120; val px = IntArray(w * h) { if (it % w < 100) rgb(40, 60, 40) else rgb(210, 190, 170) }
         val m = FloatArray(w * h) { val x = it % w; ((x - 86) / 28f).coerceIn(0f, 1f) }
-        val o = Matte.refine(px, w, h, m, 12)
+        val o = Matte.refine(px, w, h, m, 9f)
         val row = 60 * w; assertTrue("inside ${o[row + 104]}", o[row + 104] > 0.8f); assertTrue("outside ${o[row + 95]}", o[row + 95] < 0.2f)
     }
 
@@ -364,5 +364,28 @@ class EngineTest {
         val a = cover(MaskSet(listOf(Part(By.LIGHT, p = floatArrayOf(0.5f, 0.75f, 0.1f)))), w, h, px); assertEquals(1f, a[160], 1e-3f); assertEquals(0f, a[80], 1e-3f); assertEquals(0f, a[230], 1e-3f); assertTrue(a[118] in 0.3f..0.95f)
         val o = FloatArray(3); Guide.lab(200 / 255f, 60 / 255f, 60 / 255f, o); val c = cover(MaskSet(listOf(Part(By.COLOR, p = floatArrayOf(0.2f, o[0], o[1], o[2])))), w, h, px)
         assertEquals(1f, c[40 * w + 50], 1e-3f); assertEquals(0f, c[40 * w + 200], 1e-3f); assertEquals(0f, c[10 * w + 100], 1e-3f)
+    }
+
+    /** Branches and leaves before a sky with clouds. The model's answer is imitated by the truth at 256 px. */
+    @Test fun edgesFollowLeaves() {
+        val w = 900; val h = 600; val r = java.util.Random(11); val k = 3; val big = java.util.BitSet(w * k * h * k)
+        fun dot(x: Double, y: Double, q: Double) { for (yy in max(0, (y - q).toInt())..min(h * k - 1, (y + q).toInt())) for (xx in max(0, (x - q).toInt())..min(w * k - 1, (x + q).toInt())) if ((xx - x) * (xx - x) + (yy - y) * (yy - y) <= q * q) big.set(yy * w * k + xx) }
+        fun branch(x: Double, y: Double, a: Double, l: Double, q: Double, n: Int) { val x2 = x + Math.cos(a) * l; val y2 = y + Math.sin(a) * l; val s = l.toInt() + 1; for (i in 0..s) dot(x + (x2 - x) * i / s, y + (y2 - y) * i / s, q)
+            if (n == 0) { repeat(7) { dot(x2 + r.nextGaussian() * l * .8, y2 + r.nextGaussian() * l * .8, k * (1.5 + r.nextDouble() * 2.5)) }; return }
+            repeat(2 + r.nextInt(2)) { branch(x2, y2, a + r.nextDouble() * 1.3 - .65, l * (.68 + .18 * r.nextDouble()), max(1.0, q * .66), n - 1) } }
+        for (i in 0..2) branch(w * k * (.2 + .3 * i), h * k.toDouble(), -Math.PI / 2, h * k * .2, k * 4.0, 6)
+        val truth = FloatArray(w * h) { var c = 0; for (y in 0 until k) for (x in 0 until k) if (big[(it / w * k + y) * w * k + it % w * k + x]) c++; 1f - c / (k * k).toFloat() }
+        val cloud = FloatArray(w * h) { r.nextGaussian().toFloat() }; Planes.gauss(cloud, w, h, 40f); val leaf = FloatArray(w * h) { r.nextGaussian().toFloat() }; Planes.gauss(leaf, w, h, 1.3f)
+        val px = IntArray(w * h) { val c = (cloud[it] * 40f + .4f).coerceIn(0f, 1f); val a = truth[it]; fun v(s: Float, f: Float) = (a * s + (1 - a) * (f + leaf[it] * 90) + r.nextGaussian().toFloat() * 2.5f).toInt().coerceIn(0, 255)
+            (0xFF shl 24) or (v(90 + 130 * c, 48f) shl 16) or (v(140 + 90 * c, 58f) shl 8) or v(205 + 35 * c, 30f) }
+        val q = 256; val small = FloatArray(q * q) { val y0 = it / q * h / q; val y1 = max(y0 + 1, (it / q + 1) * h / q); val x0 = it % q * w / q; val x1 = max(x0 + 1, (it % q + 1) * w / q); var s = 0f; for (y in y0 until y1) for (x in x0 until x1) s += truth[y * w + x]; s / ((y1 - y0) * (x1 - x0)) }
+        val sm = Planes.Sampler(q, q); val up = FloatArray(w * h); for (y in 0 until h) { sm.row((y + .5f) / h); for (x in 0 until w) { sm.col((x + .5f) / w); up[y * w + x] = sm.at(small) } }
+        val near = FloatArray(w * h) { if (truth[it] < .5f) 1f else 0f }; Planes.gauss(near, w, h, 4f); val on = near.indices.filter { near[it] > .02f && near[it] < .98f }
+        fun off(m: FloatArray) = on.sumOf { abs(m[it] - truth[it]).toDouble() } / on.size * 255
+        val a = Matte.refine(px, w, h, up); val b = Matte.between(px, w, h, a)
+        println("leaves before a sky, average edge error of 255: model's answer ${"%.1f".format(off(up))}, redrawn by color ${"%.1f".format(off(a))}, and between sky and leaf ${"%.1f".format(off(b))}")
+        assertTrue(off(a) < off(up) * .75); assertTrue(off(b) < off(a))
+        // Specks go, the thing stays.
+        val m = FloatArray(200 * 100); for (y in 20 until 80) for (x in 30 until 120) m[y * 200 + x] = 1f; m[5 * 200 + 190] = 1f; m[50 * 200 + 60] = 0f; Matte.tidy(m, 200, 100); assertEquals(60 * 90f, m.sum(), 0f)
     }
 }

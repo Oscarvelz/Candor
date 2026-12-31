@@ -25,11 +25,16 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.oscarvelz.candor.engine.Auto
 import com.oscarvelz.candor.engine.Band
+import com.oscarvelz.candor.engine.By
 import com.oscarvelz.candor.engine.Grade
+import com.oscarvelz.candor.engine.Guide
+import com.oscarvelz.candor.engine.Join
 import com.oscarvelz.candor.engine.Look
 import com.oscarvelz.candor.engine.Looks
+import com.oscarvelz.candor.engine.MaskSet
 import com.oscarvelz.candor.engine.Mode
 import com.oscarvelz.candor.engine.P
+import com.oscarvelz.candor.engine.Part
 import com.oscarvelz.candor.engine.Planes
 import java.io.File
 import kotlin.math.max
@@ -85,7 +90,7 @@ class EditorActivity : Desk() {
         // After a rotation or a kill, the draft holds more than the photo that was picked.
         val draftExtra = savedInstanceState?.getString("draft") ?: intent.getStringExtra(EXTRA_DRAFT)
         val uriStr = intent.getStringExtra(EXTRA_URI)
-        val start = (savedInstanceState?.getString("tool") ?: intent.getStringExtra(EXTRA_TOOL) ?: "looks").let { if (it == "view") "looks" else if (it == "filter") "looks" else it }
+        val start = (savedInstanceState?.getString("tool") ?: intent.getStringExtra(EXTRA_TOOL) ?: "looks").let { if (it == "view") "looks" else if (it == "filter") "looks" else if (it == "tap") "mask" else it }
         val uri = uriStr?.let { Uri.parse(it) }
         runWork("Opening photo", onFail = { finish() }) {
             val d = draftExtra?.let { x -> Drafts.list(this).firstOrNull { it.id == x } }
@@ -188,7 +193,7 @@ class EditorActivity : Desk() {
 
     private val tools = listOf(
         Triple("looks", "Looks", R.drawable.ic_tool_filter), Triple("adjust", "Adjust", R.drawable.ic_tool_adjust),
-        Triple("layers", "Layers", R.drawable.ic_tool_layers), Triple("tap", "Select", R.drawable.ic_tool_tap),
+        Triple("mask", "Mask", R.drawable.ic_tool_mask), Triple("layers", "Layers", R.drawable.ic_tool_layers),
         Triple("remove", "Remove", R.drawable.ic_tool_remove), Triple("cutout", "Cutout", R.drawable.ic_tool_cutout),
         Triple("blur", "Blur", R.drawable.ic_tool_blur), Triple("crop", "Crop", R.drawable.ic_tool_crop),
         Triple("text", "Text", R.drawable.ic_tool_text), Triple("move", "Move", R.drawable.ic_tool_move),
@@ -219,9 +224,10 @@ class EditorActivity : Desk() {
         if (view.image == null) return
         if (tool != id) leaveTool(tool)
         tool = id
+        view.onPenSeen = { showPanel() }; view.onPieceChanged = { if (tool == "mask") showMaskPanel() }
         view.onStrokeEnd = null; view.onTapPoint = null; view.onCropChanged = null; view.onMoveChanged = null
         view.mode = when (id) {
-            "remove" -> EditMode.REMOVE; "cutout" -> EditMode.CUTOUT; "tap", "blur" -> EditMode.TAP; "move" -> EditMode.MOVE
+            "remove" -> EditMode.REMOVE; "cutout" -> EditMode.CUTOUT; "mask" -> EditMode.MASK; "blur" -> EditMode.TAP; "move" -> EditMode.MOVE
             "layers" -> EditMode.LAYERS; "crop" -> EditMode.CROP; "text" -> EditMode.TEXT; else -> EditMode.VIEW
         }
         panelRoom()
@@ -232,7 +238,7 @@ class EditorActivity : Desk() {
     }
 
     private fun showPanel() = when (tool) {
-        "looks" -> showLooksPanel(); "adjust" -> showAdjustPanel(); "layers" -> showLayersPanel(); "tap" -> showTapPanel()
+        "looks" -> showLooksPanel(); "adjust" -> showAdjustPanel(); "layers" -> showLayersPanel(); "mask" -> showMaskPanel()
         "remove" -> showRemovePanel(); "cutout" -> showCutoutPanel(); "blur" -> showBlurPanel(); "crop" -> showCropPanel()
         "text" -> showTextPanel(); "move" -> showMovePanel(); "enlarge" -> showEnlargePanel(); "history" -> showHistoryPanel(); else -> showExportPanel()
     }
@@ -241,11 +247,11 @@ class EditorActivity : Desk() {
         when (id) {
             "adjust", "looks" -> {
                 // A recipe that ended up doing nothing leaves no layer behind.
-                if (view.pLayers.removeAll { it.kind == Kind.ADJUST && it.alphaMask == null && it.grade?.isNeutral != false && it.id == madeHere }) { view.selectedPLayer = -1; view.refresh() }
+                if (view.pLayers.removeAll { it.kind == Kind.ADJUST && it.mask == null && it.grade?.isNeutral != false && it.id == madeHere }) { view.selectedPLayer = -1; view.refresh() }
                 madeHere = null; adjustId = null
             }
             "cutout" -> view.setCut(null)
-            "tap" -> { view.selectMask = null; view.taps.clear() }
+            "mask" -> leaveMask()
             "blur" -> { blurPreview = null; view.taps.clear() }
             "remove" -> view.clearMask()
             "move" -> { view.moveScale = 1f; view.moveDx = 0f; view.moveDy = 0f; view.moveRot = 0f; view.moveGround = null }
@@ -292,7 +298,7 @@ class EditorActivity : Desk() {
         if (now != null) {
             slide("Strength", 0, 100, now.opacity * 100 / 255, 100, onStart = { pushHistory("Look strength") }, onDone = { touched(); view.refresh() }) { lookLayer?.opacity = it * 255 / 100; view.refresh(true) }
             row(btn("Edit recipe") { adjustId = now.id; val k = now.id; selectTool("adjust"); adjustId = k; showAdjustPanel() },
-                btn("Mask it") { view.selectedPLayer = view.pLayers.indexOf(now); layerTab = "mask"; selectTool("layers") },
+                btn("Mask it") { openMask(now) },
                 btn("Save as mine") { ask("Name this look", now.name) { n -> val l = Recipes.keep(this, n, now.grade!!); now.lookId = l.id; now.name = n; family = "Mine"; lookScroll = 0; showLooksPanel(); toast("Saved to Mine") } })
         }
         fillThumbs(tiles)
@@ -342,6 +348,7 @@ class EditorActivity : Desk() {
     private var adjustId: Long? = null        // the layer whose recipe is open, or null for the whole picture
     private var madeHere: Long? = null
     private var adjustTab = "Light"
+    private val adjustTabs = listOf("Light", "Color", "Curves", "Mixer", "Grading", "Detail", "Effects")
     private var curveCh = 0
     private var band = Band.ORANGE
 
@@ -352,7 +359,7 @@ class EditorActivity : Desk() {
 
     /** The layer the sliders act on. Whole-picture work goes to the plain Adjust layer nearest the top. */
     private fun adjustLayer(): PLayer? = adjustId?.let { k -> view.pLayers.firstOrNull { it.id == k } }
-        ?: view.pLayers.lastOrNull { it.kind == Kind.ADJUST && it.lookId == null && it.alphaMask == null && !it.clip && !it.locked }
+        ?: view.pLayers.lastOrNull { it.kind == Kind.ADJUST && it.lookId == null && it.mask == null && !it.clip && !it.locked }
 
     /** For a change that is about to happen: remember, and make the layer if there is none yet. */
     private fun adjustStart(label: String = "Adjust"): Grade {
@@ -369,12 +376,17 @@ class EditorActivity : Desk() {
         panelStart("Adjust", null, headBtn("Auto") { autoAdjust() }, headBtn("Reset") {
             val x = adjustLayer(); if (x?.grade?.isNeutral == false) { pushHistory("Reset adjust"); x.grade = Grade(); adjustDone(); showAdjustPanel() } })
         val photos = view.pLayers.filter { it.kind == Kind.PHOTO }
-        val masked = view.pLayers.filter { it.kind == Kind.ADJUST && (it.alphaMask != null || it.lookId != null) }
+        val masked = view.pLayers.filter { it.kind == Kind.ADJUST && (it.mask != null || it.lookId != null) }
         if (photos.isNotEmpty() || masked.isNotEmpty()) {
-            val base = view.pLayers.lastOrNull { it.kind == Kind.ADJUST && it.lookId == null && it.alphaMask == null && !it.clip && !it.locked }?.id
+            val base = view.pLayers.lastOrNull { it.kind == Kind.ADJUST && it.lookId == null && it.mask == null && !it.clip && !it.locked }?.id
             pickStrip(listOf<Pair<Long?, String>>(base to "Whole picture") + (photos + masked).map { it.id to it.name }, l?.id ?: base) { adjustId = it; showAdjustPanel() }
         }
-        pickStrip(listOf("Light", "Color", "Curves", "Mixer", "Grading", "Detail", "Effects").map { it to it + if (tabUsed(it, g)) " •" else "" }, adjustTab) { adjustTab = it; showAdjustPanel() }
+        pickStrip(adjustTabs.map { it to it + if (tabUsed(it, g)) " •" else "" }, adjustTab) { adjustTab = it; showAdjustPanel() }
+        adjustBody(l, g)
+    }
+
+    /** The sliders of the open tab, for whatever [adjustLayer] is. */
+    private fun adjustBody(l: PLayer?, g: Grade) {
         panelRoom(if (adjustTab == "Curves") 1.7f else 1f)
         section(if (l != null && l.kind == Kind.PHOTO) "$adjustTab · ${l.name}" else adjustTab)
         fun s(p: P, colors: IntArray? = null) = slide(p.label, p.min, p.max, g[p].toInt(), p.def.toInt(), colors, onStart = { adjustStart(p.label) }, onDone = { adjustDone() }) { v -> adjustLayer()?.grade?.set(p, v.toFloat()); view.refresh(true) }
@@ -406,7 +418,7 @@ class EditorActivity : Desk() {
     }
 
     private fun curves(g: Grade) {
-        pickRow(listOf(0 to "All", 1 to "Red", 2 to "Green", 3 to "Blue"), curveCh) { curveCh = it; showAdjustPanel() }
+        pickRow(listOf(0 to "All", 1 to "Red", 2 to "Green", 3 to "Blue"), curveCh) { curveCh = it; showPanel() }
         val ink = intArrayOf(Pal.accentBright, Color.parseColor("#E5746A"), Color.parseColor("#8CC58A"), Color.parseColor("#7FA9E0"))[curveCh]
         val hist = view.image?.let { b -> val t = Mips.fit(b, 200); val h = IntArray(64); val p = IntArray(t.width * t.height); t.getPixels(p, 0, t.width, 0, 0, t.width, t.height)
             for (c in p) h[(if (curveCh == 0) (Planes.luma(c) * 255).toInt() else (c ushr (24 - 8 * curveCh)) and 255) / 4]++; h }
@@ -414,12 +426,12 @@ class EditorActivity : Desk() {
         cv.onStart = { adjustStart("Curves") }; cv.onLive = { pts -> adjustLayer()?.grade?.curves?.set(curveCh, pts); view.refresh(true) }; cv.onDone = { adjustDone() }
         put(cv, 8)
         note("Tap the line to add a point, drag it, double tap a point to remove it.")
-        if (g.curves[curveCh] != Grade.IDENTITY) row(btn("Straighten this curve") { adjustStart().curves[curveCh] = Grade.IDENTITY; adjustDone(); showAdjustPanel() })
+        if (g.curves[curveCh] != Grade.IDENTITY) row(btn("Straighten this curve") { adjustStart().curves[curveCh] = Grade.IDENTITY; adjustDone(); showPanel() })
     }
 
     private fun mixer(g: Grade) {
         val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for (b in Band.values()) r.addView(swatch(Tracks.lch(0.70f, 0.14f, b.hue), b == band) { band = b; showAdjustPanel() }.apply { contentDescription = b.label })
+        for (b in Band.values()) r.addView(swatch(Tracks.lch(0.70f, 0.14f, b.hue), b == band) { band = b; showPanel() }.apply { contentDescription = b.label })
         put(strip(r), 8)
         val i = band.ordinal * 3
         val tracks = listOf(intArrayOf(Tracks.lch(0.7f, 0.14f, band.hue - 32), Tracks.lch(0.7f, 0.14f, band.hue), Tracks.lch(0.7f, 0.14f, band.hue + 32)),
@@ -439,7 +451,7 @@ class EditorActivity : Desk() {
             runOnUiThread {
                 val g = adjustStart("Auto")
                 for (x in listOf(P.EXPOSURE, P.CONTRAST, P.HIGHLIGHTS, P.SHADOWS, P.WHITES, P.BLACKS, P.VIBRANCE, P.CLARITY)) g[x] = a[x]
-                adjustDone(); adjustTab = "Light"; showAdjustPanel()
+                adjustDone(); adjustTab = "Light"; showPanel()
             }
         }
     }
@@ -529,7 +541,7 @@ class EditorActivity : Desk() {
         val tabs = tabs(l)
         if (tabs.none { it.first == layerTab }) layerTab = tabs[0].first
         if (layerTab != "mask") view.layerBrush = 0
-        pickRow(tabs, layerTab) { layerTab = it; if (it == "mask" && l.kind != Kind.PHOTO) view.layerBrush = 1; showLayersPanel(); view.refresh() }
+        pickRow(tabs, layerTab) { layerTab = it; showLayersPanel(); view.refresh() }
         when (layerTab) {
             "color" -> fillTab(l, ::change)
             "blend" -> {
@@ -575,30 +587,34 @@ class EditorActivity : Desk() {
         if (soft) {
             slide("Softness", 0, 100, (view.brushSoft * 100).toInt(), 35) { view.brushSoft = it / 100f }
             slide("Flow", 5, 100, view.brushFlow * 100 / 255, 100) { view.brushFlow = it * 255 / 100 }
+            pickRow(listOf(false to "Paint freely", true to "Stop at edges"), view.brushEdges) { view.brushEdges = it; showPanel() }
         }
+        if (view.penSeen) pickRow(listOf(false to "Fingers move the photo", true to "Fingers paint too"), view.fingerPaints) { view.fingerPaints = it; showPanel() }
     }
 
     private fun maskTab(l: PLayer, change: (() -> Unit) -> Unit) {
+        if (l.kind != Kind.PHOTO) {
+            row(btn(if (l.mask == null) "Choose where it counts" else "Edit its mask", true) { openMask(l) }, *(if (l.mask != null) arrayOf<View>(btn("Everywhere") { change { l.mask = null } }) else emptyArray()))
+            return
+        }
         section("Brush")
-        val opts = if (l.kind == Kind.PHOTO) listOf(0 to "Move", 1 to "Hide", 2 to "Show") else listOf(1 to "Hide", 2 to "Show")
-        if (l.kind != Kind.PHOTO && view.layerBrush == 0) view.layerBrush = 1
+        val opts = listOf(0 to "Move", 1 to "Hide", 2 to "Show")
         pickRow(opts, view.layerBrush) { view.layerBrush = it; showLayersPanel(); view.invalidate() }
         if (view.layerBrush != 0) brushSliders(true)
         section("Whole mask")
         row(btn("Show all") { change { l.alphaMask = null; l.maskTouched() } },
             btn("Hide all") { change { l.alphaMask = l.newMask(false); l.maskTouched(); view.layerBrush = 2 } },
             btn("Invert") { change { Layers.invert(l) } })
-        // For an adjustment the question is where it acts, so the photo below is what gets read.
-        val src = if (l.kind == Kind.PHOTO) l.bitmap else view.image!!
+        val src = l.bitmap
         val ai = Pack.has(this, Pack.ISNET)
         fun cut(label: String, make: () -> Bitmap) { pushHistory(); runWork(label, onFail = { history.drop(); refreshHistoryButtons() }) { val m = make()
-            runOnUiThread { if (l.kind == Kind.PHOTO) Layers.composeCut(l, m) else { l.alphaMask = m; l.maskTouched(); l.cx = view.image!!.width / 2f; l.cy = view.image!!.height / 2f; l.scale = view.image!!.width / l.lw.toFloat(); l.rotation = 0f; l.flipH = false }
+            runOnUiThread { Layers.composeCut(l, m)
                 touched(); view.refresh(); showLayersPanel() } } }
         if (ai) row(btn("Subject", true) { cut("Finding the subject") { Ai.cutoutGeneral(this, src) } }, btn("Person") { if (Pack.has(this, Pack.MODNET)) cut("Finding the person") { Ai.cutoutPeople(this, src) } else needPack() })
         row(btn("Plain backdrop") { cut("Finding the backdrop") { Imaging.autoCutMask(src, 26) } },
             btn("Lights") { cut("Reading the light") { Layers.lightMask(src, true) } }, btn("Darks") { cut("Reading the light") { Layers.lightMask(src, false) } })
         if (!ai) note("Subject and Person arrive with the AI pack, on the home screen.")
-        if (l.kind == Kind.PHOTO) slide("Feather edge", 0, 30, l.feather, 0, onStart = { pushHistory() }, onDone = { touched(); view.refresh() }) { l.feather = it; view.refresh(true) }
+        slide("Feather edge", 0, 30, l.feather, 0, onStart = { pushHistory() }, onDone = { touched(); view.refresh() }) { l.feather = it; view.refresh(true) }
     }
 
     private fun needPack() = toast("That needs the AI pack, on the home screen")
@@ -702,40 +718,181 @@ class EditorActivity : Desk() {
         }
     }
 
-    // ---------- select ----------
+    // ---------- masks ----------
 
+    private var maskId: Long? = null
+    private var maskArea = true
+    /** Set while the next piece is being chosen. */
+    private var joinNext: Join? = null
     private var tapKeep = true
+    /** 0 best guess, 1 to 3 from the smallest answer to the largest. */
+    private var tapReach = 0
 
-    private fun showTapPanel() {
-        if (!Pack.has(this, Pack.SAM_ENC) || !Pack.has(this, Pack.SAM_DEC)) {
-            panelStart("Select", "Tap any person or object and Candor selects it. This needs the AI pack; download it from the home screen."); return
-        }
-        val sel = view.selectMask
-        panelStart("Select", if (sel == null) "Tap the person or object you mean. The first tap reads the photo; every tap after that is quick." else null)
-        if (sel != null) {
-            pickRow(listOf(true to "Tap adds", false to "Tap takes away"), tapKeep) { tapKeep = it; showTapPanel() }
-            if (view.taps.isNotEmpty()) pickStrip(listOf(0 to "Best guess", 1 to "Small part", 2 to "Larger part", 3 to "Whole thing"), tapReach) { tapReach = it; runSelect() }
-            section("With the selection")
-            row(btn("Adjust only this", true) { maskedAdjust(sel) }, btn("Lift to a layer") { liftSelection(sel) })
-            row(btn("Remove it") { removeSelection(sel) }, btn("Cut out") { val m = sel; selectTool("cutout"); view.setCut(m); toast("Loaded in Cutout; press Apply cut") })
-            row(btn("Invert") { view.selectMask = inverted(sel); view.invalidate(); showTapPanel() }, btn("Clear") { view.selectMask = null; view.taps.clear(); tapKeep = true; tapReach = 0; view.invalidate(); showTapPanel() })
-        }
-        view.onTapPoint = { pt ->
-            if (view.taps.isEmpty()) tapReach = 0
-            view.taps.add(pt to (tapKeep || view.taps.isEmpty()))
-            runSelect { view.taps.removeLastOrNull(); view.invalidate() }
+    private fun openMask(l: PLayer) { selectTool("mask"); maskId = l.id; maskArea = true; joinNext = null; view.maskPart = 0; showMaskPanel(); view.refresh() }
+
+    private fun leaveMask() {
+        // A mask that covers nothing and does nothing leaves nothing behind.
+        val none = view.pLayers.filter { l -> l.kind == Kind.ADJUST && l.grade?.isNeutral != false && l.mask?.parts?.all { isBlank(it) } == true }
+        if (none.isNotEmpty()) { view.pLayers.removeAll(none); view.selectedPLayer = -1 }
+        maskId = null; joinNext = null; adjustId = null; view.maskHand = 0; view.maskWash = false; view.taps.clear()
+    }
+
+    private fun isBlank(q: Part) = if (q.by.painted) q.plate?.isEmpty != false && !q.invert else q.by == By.COLOR && q.p.size < 4
+
+    private val By.icon: Int get() = when (this) { By.SUBJECT -> R.drawable.ic_m_subject; By.SKY -> R.drawable.ic_m_sky; By.BACKGROUND -> R.drawable.ic_m_background; By.OBJECT -> R.drawable.ic_m_object
+        By.BRUSH -> R.drawable.ic_m_brush; By.LINEAR -> R.drawable.ic_m_linear; By.RADIAL -> R.drawable.ic_m_radial; By.COLOR -> R.drawable.ic_m_color; By.LIGHT -> R.drawable.ic_m_light }
+
+    private fun showMaskPanel() {
+        val l = view.pLayers.firstOrNull { it.id == maskId }
+        if (l == null) maskId = null
+        view.selectedPLayer = view.pLayers.indexOf(l)
+        val set = l?.mask
+        if (l == null || set == null || joinNext != null) { chooseKind(l); return }
+        view.maskPart = view.maskPart.coerceIn(set.parts.indices); val q = set.parts[view.maskPart]
+        adjustId = l.id
+        val g = l.grade
+        panelStart(l.name, null, headBtn("New") { maskId = null; view.maskWash = false; showMaskPanel(); view.refresh() }, headBtn("More") { maskMenu(l) })
+        val masks = view.pLayers.filter { it.mask != null }
+        if (masks.size > 1) pickStrip(masks.map { it.id to it.name }, l.id) { maskId = it; view.maskPart = 0; view.taps.clear(); showMaskPanel(); view.refresh() }
+        if (g != null) pickStrip(listOf("Area" to "Area") + adjustTabs.map { it to it + if (tabUsed(it, g)) " •" else "" }, if (maskArea) "Area" else adjustTab) { maskArea = it == "Area"; if (!maskArea) adjustTab = it; showMaskPanel(); view.refresh() } else maskArea = true
+        view.maskWash = maskArea
+        if (!maskArea) { view.maskHand = 0; view.onTapPoint = null; adjustBody(l, g!!); return }
+        panelRoom()
+        if (set.parts.size > 1) pickStrip(set.parts.mapIndexed { i, p -> i to (if (i == 0) "" else when (p.join) { Join.ADD -> "+ "; Join.SUBTRACT -> "\u2212 "; Join.INTERSECT -> "\u2229 " }) + p.by.label }, view.maskPart) { view.maskPart = it; view.taps.clear(); view.maskHand = 0; showMaskPanel(); view.refresh() }
+        pieceTools(l, q)
+        section("Combine")
+        row(*Join.values().map { j -> btn(j.label) { joinNext = j; showMaskPanel() } }.toTypedArray())
+        slide("Strength", 0, 100, Math.round(l.opacity / 2.55f), 100, onStart = { pushHistory("${l.name}: strength") }, onDone = { touched(); view.refresh() }) { l.opacity = Math.round(it * 2.55f); view.refresh(true) }
+    }
+
+    /** One short sheet: nine ways to say which part of the photo is meant. */
+    private fun chooseKind(l: PLayer?) {
+        view.maskHand = 0; view.maskWash = false; view.onTapPoint = null; panelRoom()
+        val masks = view.pLayers.filter { it.mask != null }; val j = joinNext
+        panelStart(if (j != null) when (j) { Join.ADD -> "Add to the mask"; Join.SUBTRACT -> "Take away"; Join.INTERSECT -> "Keep only the overlap with" } else if (l != null) "Where ${l.name} counts" else "Mask", if (j == null && l == null && masks.isEmpty()) "Choose the part of the photo you want to change." else null,
+            *(if (j != null) arrayOf<View>(headBtn("Back") { joinNext = null; showMaskPanel() }) else emptyArray()))
+        if (j == null && l == null && masks.isNotEmpty()) pickStrip(masks.map { it.id to it.name }, -1L) { maskId = it; maskArea = true; view.maskPart = 0; showMaskPanel(); view.refresh() }
+        for (three in By.values().toList().chunked(3)) {
+            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (b in three) r.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; padAll(4, 9, 4, 8); background = pressBg(Pal.sunken, Pal.borderQuiet, 14); contentDescription = b.label
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (b != three.last()) rightMargin = dp(8) }
+                addView(ImageView(this@EditorActivity).apply { layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)); setImageDrawable(resources.getDrawable(b.icon, theme)); setColorFilter(Pal.accentBright) })
+                addView(TextView(this@EditorActivity).apply { text = b.label; textSize = 12f; gravity = Gravity.CENTER; typeface = Type.uiMedium; setTextColor(Pal.text); layoutParams = full(4) })
+                setOnClickListener { newPiece(b) } })
+            put(r, 8)
         }
     }
 
-    /** 0 best guess, 1 to 3 from the smallest answer to the largest. */
-    private var tapReach = 0
+    private fun newPiece(by: By) {
+        val src = view.image ?: return; val need = when (by) { By.SUBJECT, By.BACKGROUND -> if (Pack.has(this, Pack.ISNET) || Pack.has(this, Pack.BIREF)) null else ""; By.OBJECT -> if (Pack.has(this, Pack.SAM_ENC) && Pack.has(this, Pack.SAM_DEC)) null else ""; By.SKY -> if (Pack.has(this, Pack.DEPTH)) null else ""; else -> null }
+        if (need != null) { needPack(); return }
+        val join = joinNext ?: Join.ADD; val w = src.width.toFloat() / max(src.width, src.height); val h = src.height.toFloat() / max(src.width, src.height)
+        when (by) {
+            By.SUBJECT, By.BACKGROUND, By.SKY -> runWork(if (by == By.SKY) "Finding the sky" else "Finding the subject") {
+                val m = if (by == By.SKY) Ai.sky(this, src) else Ai.cutoutGeneral(this, src)
+                val p = PLayer.plateOf(if (by == By.BACKGROUND) inverted(m) else m)
+                runOnUiThread { if (p.isEmpty) toast(if (by == By.SKY) "No sky was found here" else "Nothing was found here") else putPiece(Part(by, join, plate = p, p = floatArrayOf(0f))) }
+            }
+            By.OBJECT -> { tapKeep = true; tapReach = 0; view.taps.clear(); putPiece(Part(by, join, p = floatArrayOf(0f))) }
+            By.BRUSH -> putPiece(Part(by, join, p = floatArrayOf(0f)))
+            By.LINEAR -> putPiece(Part(by, join, p = floatArrayOf(w / 2, h * 0.22f, w / 2, h * 0.62f)))
+            By.RADIAL -> putPiece(Part(by, join, p = floatArrayOf(w / 2, h / 2, min(w, h) * 0.32f, min(w, h) * 0.32f, 0f, 0.5f)))
+            By.COLOR -> putPiece(Part(by, join, p = floatArrayOf(0.2f)))
+            By.LIGHT -> putPiece(Part(by, join, p = floatArrayOf(0.62f, 1f, 0.16f)))
+        }
+    }
+
+    private fun putPiece(q: Part) {
+        val old = view.pLayers.firstOrNull { it.id == maskId }
+        if (old == null && full()) return
+        pushHistory((if (old?.mask != null) "Mask, ${q.join.label.lowercase()}: " else "Mask: ") + q.by.label)
+        val l = old ?: newAdjust((1..99).map { if (it == 1) q.by.label else "${q.by.label} $it" }.first { n -> view.pLayers.none { it.name == n } }, Grade()).also { addLayer(it) }
+        val first = l.mask == null
+        // The pieces live in the space of today's picture, so a layer made before a crop is laid on it again.
+        if (first) { val b = view.image!!; l.mask = MaskSet(emptyList()); if (l.lw != b.width || l.lh != b.height) { l.cx = b.width / 2f; l.cy = b.height / 2f; l.scale = b.width / l.lw.toFloat(); l.rotation = 0f; l.flipH = false } }
+        l.mask = l.mask!!.with(parts = l.mask!!.parts + q)
+        maskId = l.id; view.maskPart = l.mask!!.parts.lastIndex; joinNext = null; touched()
+        view.maskHand = when (q.by) { By.BRUSH -> 1; By.OBJECT -> 3; else -> 0 }
+        val found = first && q.by.reads && q.by != By.OBJECT && l.grade != null
+        maskArea = !found; if (found) adjustTab = "Light"
+        showMaskPanel(); view.refresh()
+        // Show what was found for a moment, then get out of the way of the light.
+        if (found) { view.maskWash = true; view.postDelayed({ if (!maskArea || tool != "mask") view.maskWash = false }, 1300) }
+    }
+
+    /** Replace the open piece. */
+    private fun setPiece(q: Part, live: Boolean = false) { val l = view.pLayers.firstOrNull { it.id == maskId } ?: return; val m = l.mask ?: return
+        l.mask = m.with(parts = m.parts.mapIndexed { i, p -> if (i == view.maskPart) q else p }); view.refresh(live) }
+
+    private fun pieceNow(): Part? = view.pLayers.firstOrNull { it.id == maskId }?.mask?.parts?.getOrNull(view.maskPart)
+
+    private fun pieceTools(l: PLayer, q: Part) {
+        fun change(what: String, b: () -> Unit) { pushHistory("${l.name}: $what"); b(); touched(); showMaskPanel() }
+        fun s(name: String, lo: Int, hi: Int, v: Int, rest: Int, colors: IntArray? = null, set: (Int, Part) -> Part) = slide(name, lo, hi, v, rest, colors, onStart = { pushHistory("${l.name}: ${name.lowercase()}") }, onDone = { touched(); view.refresh() }) { x -> pieceNow()?.let { setPiece(set(x, it), true) } }
+        fun p(q: Part, i: Int, v: Float) = q.with(p = q.p.copyOf().also { it[i] = v })
+        section(q.by.label)
+        view.onTapPoint = null
+        when {
+            q.by.painted -> {
+                val hands = (if (q.by == By.OBJECT) listOf(3 to "Tap") else listOf(0 to "Look")) + listOf(1 to "Paint", 2 to "Erase")
+                if (q.by == By.OBJECT && view.maskHand == 0) view.maskHand = 3
+                if (q.by == By.BRUSH && view.maskHand == 0) view.maskHand = 1
+                pickRow(if (q.by == By.BRUSH) hands.drop(1) else hands, view.maskHand) { view.maskHand = it; showMaskPanel(); view.refresh() }
+                if (view.maskHand == 1 || view.maskHand == 2) brushSliders(true)
+                if (view.maskHand == 3) {
+                    if (view.taps.isEmpty()) note("Tap the person or thing you mean. The first tap reads the photo; every tap after that is quick.")
+                    else { pickRow(listOf(true to "Tap adds", false to "Tap takes away"), tapKeep) { tapKeep = it; showMaskPanel() }
+                        pickStrip(listOf(0 to "Best guess", 1 to "Small part", 2 to "Larger part", 3 to "Whole thing"), tapReach) { tapReach = it; pushHistory("${l.name}: size"); runSelect() } }
+                    view.onTapPoint = { pt -> if (view.taps.isEmpty()) tapReach = 0; view.taps.add(pt to (tapKeep || view.taps.isEmpty())); pushHistory("${l.name}: tap"); runSelect { view.taps.removeLastOrNull() } }
+                }
+                s("Feather", 0, 100, q.feather.toInt(), 0) { v, x -> x.with(p = floatArrayOf(v * 0.6f)) }.let { }
+            }
+            q.by == By.LINEAR -> note("The change is full behind the first line and gone at the second. Drag the ends or the middle; it catches at level and upright.")
+            q.by == By.RADIAL -> s("Feather", 0, 100, (q.p[5] * 100).toInt(), 50) { v, x -> p(x, 5, v / 100f) }.let { }
+            q.by == By.COLOR -> {
+                if (q.p.size < 4) note("Tap the color on the photo. Tap more places to add their colors.")
+                else s("Range", 2, 100, (q.p[0] * 200).toInt(), 40) { v, x -> p(x, 0, v / 200f) }
+                view.onTapPoint = { pt -> val o = colorAt(pt); change("color") { setPiece(q.with(p = q.p + o)) } }
+                if (q.p.size >= 4) row(btn("Start again") { change("colors") { setPiece(q.with(p = floatArrayOf(q.p[0]))) } })
+            }
+            else -> {
+                val gray = intArrayOf(Color.BLACK, Color.WHITE)
+                s("From", 0, 100, (q.p[0] * 100).toInt(), 0, gray) { v, x -> p(x, 0, min(v / 100f, x.p[1])) }
+                s("To", 0, 100, (q.p[1] * 100).toInt(), 100, gray) { v, x -> p(x, 1, max(v / 100f, x.p[0])) }
+                s("Softness", 1, 60, (q.p[2] * 100).toInt(), 16) { v, x -> p(x, 2, v / 100f) }
+                view.onTapPoint = { pt -> val c = photoColor(pt); val v = Planes.luma(c); change("light") { setPiece(q.with(p = floatArrayOf((v - 0.1f).coerceAtLeast(0f), (v + 0.1f).coerceAtMost(1f), q.p[2]))) } }
+            }
+        }
+        val more = view.pLayers.firstOrNull { it.id == maskId }!!.mask!!.parts.size > 1
+        row(btn(if (q.invert) "Inverted" else "Invert") { change("invert") { setPiece(q.with(invert = !q.invert)) } },
+            *(if (more) arrayOf<View>(btn("Remove this part") { change("part removed") { l.mask = l.mask!!.with(parts = l.mask!!.parts.filterIndexed { i, _ -> i != view.maskPart }); view.maskPart = 0; view.refresh() } }) else emptyArray()))
+    }
+
+    /** The photo's own color around a point, averaged over a few pixels. */
+    private fun photoColor(pt: PointF): Int { val b = view.image!!; val r = max(1, (3 / view.scaleNow()).toInt()); var n = 0; var x = 0; var y = 0; var z = 0
+        for (j in -2..2) for (i in -2..2) { val c = b.getPixel((pt.x + i * r / 2f).toInt().coerceIn(0, b.width - 1), (pt.y + j * r / 2f).toInt().coerceIn(0, b.height - 1)); n++; x += Color.red(c); y += Color.green(c); z += Color.blue(c) }
+        return Color.rgb(x / n, y / n, z / n) }
+
+    private fun colorAt(pt: PointF): FloatArray { val c = photoColor(pt); return FloatArray(3).also { Guide.lab(Color.red(c) / 255f, Color.green(c) / 255f, Color.blue(c) / 255f, it) } }
+
+    private fun maskMenu(l: PLayer) = choose(l.name, listOf("Rename", "Duplicate", if (l.visible) "Hide" else "Show", if (l.mask!!.invert) "Undo the inversion" else "Invert the whole mask", "Lift to a layer", "Cut out this part", "Remove this from the photo", "Delete the mask")) { i ->
+        fun change(what: String, b: () -> Unit) { pushHistory("${l.name}: $what"); b(); touched(); view.refresh(); showMaskPanel() }
+        when (i) {
+            0 -> ask("Mask name", l.name) { n -> change("rename") { l.name = n } }
+            1 -> if (!full()) change("duplicate") { val t = l.twin(); view.pLayers.add(view.pLayers.indexOf(l) + 1, t); maskId = t.id }
+            2 -> change(if (l.visible) "hide" else "show") { l.visible = !l.visible }
+            3 -> change("invert") { l.mask = l.mask!!.with(invert = !l.mask!!.invert) }
+            7 -> change("delete") { view.pLayers.remove(l); maskId = null }
+            else -> { val b = view.image!!; runWork("Reading the mask") { val m = Compositor.maskPicture(b, l); runOnUiThread { when (i) { 4 -> liftSelection(m); 5 -> { selectTool("cutout"); view.setCut(m); toast("Loaded in Cutout; press Apply cut") }; else -> removeSelection(m) } } } }
+        }
+    }
 
     private fun runSelect(onFail: () -> Unit = {}) {
         val src = view.image ?: return; val all = view.taps.toList(); val reach = tapReach
         if (all.isEmpty()) return
-        runWork("Selecting", onFail = onFail) {
-            val m = Ai.selectTaps(this, src, all, reach)
-            runOnUiThread { view.selectMask = m; view.invalidate(); showTapPanel() }
+        runWork("Selecting", onFail = { history.drop(); refreshHistoryButtons(); onFail(); view.invalidate() }) {
+            val m = PLayer.plateOf(Ai.selectTaps(this, src, all, reach))
+            runOnUiThread { pieceNow()?.let { setPiece(it.with(plate = m)) }; touched(); showMaskPanel() }
         }
     }
 
@@ -743,13 +900,6 @@ class EditorActivity : Desk() {
         val p = IntArray(m.width * m.height); m.getPixels(p, 0, m.width, 0, 0, m.width, m.height)
         for (i in p.indices) { val v = 255 - (p[i] and 255); p[i] = Color.rgb(v, v, v) }
         return Bitmap.createBitmap(p, m.width, m.height, Bitmap.Config.ARGB_8888)
-    }
-
-    private fun maskedAdjust(sel: Bitmap) {
-        if (full()) return
-        pushHistory()
-        val l = newAdjust("Selection", Grade()).apply { alphaMask = sel }
-        addLayer(l); touched(); selectTool("adjust"); adjustId = l.id; madeHere = null; showAdjustPanel()
     }
 
     /** Copy what is selected into its own photo layer, in the same place. */
@@ -838,7 +988,7 @@ class EditorActivity : Desk() {
     }
 
     /** The subject on its own layer above the whole photo: blur, darken or replace what is behind it. */
-    private fun cutToLayer() { val m = view.alphaMask ?: run { toast("Cut something first"); return }; view.selectMask = null; liftSelection(m) }
+    private fun cutToLayer() { val m = view.alphaMask ?: run { toast("Cut something first"); return }; liftSelection(m) }
 
     // ---------- portrait blur ----------
 

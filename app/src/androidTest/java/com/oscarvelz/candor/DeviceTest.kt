@@ -118,6 +118,31 @@ class DeviceTest {
         assertEquals(Color.RED, o.getPixel(320, 210)); assertEquals(b.getPixel(20, 20), o.getPixel(20, 20))
     }
 
+    private fun masked(b: Bitmap, g: Grade, vararg q: Part, invert: Boolean = false) = adjust(b, g).apply { mask = MaskSet(q.toList(), invert) }
+
+    @Test fun a6_masksKeepTheRestExactly() {
+        val b = asset("china.jpg"); val x = px(b); val bright = Grade.of(P.EXPOSURE to 40, P.TEMP to 30)
+        fun changed(l: PLayer, n: String): BooleanArray { val s = Scene(b, listOf(l)); val y = px(Compositor.full(s)); val z = px(Compositor.view(s, 1f, 0f, 0f, b.width, b.height)); var w = 0; for (i in y.indices) w = max(w, off(y[i], z[i])); assertTrue("$n: screen and file differ by $w", w <= 1); return BooleanArray(x.size) { x[it] != y[it] } }
+        val round = changed(masked(b, bright, Part(By.RADIAL, p = floatArrayOf(0.5f, 0.3f, 0.1f, 0.08f, 0.4f, 0.5f))), "radial"); var out = 0; for (i in round.indices) if (round[i] && hypot((i % 640 - 320).toDouble(), (i / 640 - 192).toDouble()) > 66) out++
+        val o = FloatArray(3); val c = b.getPixel(600, 40); Guide.lab(Color.red(c) / 255f, Color.green(c) / 255f, Color.blue(c) / 255f, o); val sky = changed(masked(b, bright, Part(By.COLOR, p = floatArrayOf(0.1f) + o)), "color"); assertTrue(sky[40 * 640 + 600]); assertFalse(sky[170 * 640 + 200])
+        val dark = changed(masked(b, bright, Part(By.LIGHT, p = floatArrayOf(0f, 0.2f, 0.05f))), "light"); var wrong = 0; for (i in dark.indices) if (dark[i] && Planes.luma(x[i]) > 0.26f) wrong++
+        // An edit below the mask must not move a mask that reads light.
+        val lifted = Scene(b, listOf(adjust(b, Grade.of(P.EXPOSURE to 60)), masked(b, Grade.of(P.SATURATION to -100), Part(By.LIGHT, p = floatArrayOf(0f, 0.2f, 0.05f))))); val m = Compositor.maskPicture(b, lifted.layers[1]); val first = px(m).count { it and 255 > 127 }
+        say("masks: $out pixels changed outside a radial one, $wrong bright pixels touched by a mask for darks, $first pixels in it whatever is edited below"); assertEquals(0, out); assertEquals(0, wrong); assertTrue(first > 2000)
+        val both = Compositor.full(Scene(b, listOf(masked(b, Grade.of(P.EXPOSURE to -70), Part(By.LINEAR, p = floatArrayOf(0.5f, 0.1f, 0.5f, 0.4f)), Part(By.RADIAL, Join.SUBTRACT, p = floatArrayOf(0.33f, 0.2f, 0.2f, 0.2f, 0f, 0.3f)))))); keep(both, "mask-linear-minus-radial")
+        // Large photo: the soft edge of an exact shape costs nothing, and how long it takes.
+        val w = big(4000, 3000); val l = masked(w, bright, Part(By.RADIAL, p = floatArrayOf(0.5f, 0.375f, 0.3f, 0.2f, 0f, 0.5f)), Part(By.COLOR, Join.INTERSECT, p = floatArrayOf(0.2f) + o)); val t = SystemClock.elapsedRealtime(); Compositor.full(Scene(w, listOf(l))); say("a mask of two pieces on 12 MP, full size: ${SystemClock.elapsedRealtime() - t} ms")
+    }
+
+    @Test fun a7_maskSurvivesTheDraft() {
+        val b = asset("china.jpg"); val id = "1700000000006"; val dir = File(Drafts.root(app), id).apply { deleteRecursively(); mkdirs() }; val sh = Shelf(dir, app)
+        val k = Stroker(Plate(640, 427), 0.5f, false); k.to(100f, 100f, 40f, 1f); k.to(300f, 220f, 20f, 0.6f)
+        val l = masked(b, Grade.of(P.EXPOSURE to 50), Part(By.BRUSH, p = floatArrayOf(12f), plate = k.plate()), Part(By.LINEAR, Join.SUBTRACT, true, floatArrayOf(0.2f, 0.1f, 0.4f, 0.3f)), invert = true); val s = EditorState(Ground(b), listOf(l), emptyList(), 0)
+        Drafts.save(sh, s, History(File(app.cacheDir, "h9").apply { mkdirs() }, 1L shl 30), emptyList())
+        val o = Drafts.open(app, Drafts.Draft(id, dir, 0), Shelf(dir, app), History(File(app.cacheDir, "h10").apply { mkdirs() }, 1L shl 30))!!
+        assertArrayEquals(px(Compositor.full(Scene(b, listOf(l)))), px(Compositor.full(Scene(o.state.base, o.state.layers)))); Drafts.delete(Drafts.Draft(id, dir, 0))
+    }
+
     // ---------- drafts and history ----------
 
     @Test fun b1_draftFrom140Opens() {
@@ -311,6 +336,9 @@ class DeviceTest {
             for (y in 0 until 427) for (x in 0 until 640) if (x < 380 || x > 520 || y < 211 || y > 277) { out++; if (china.getPixel(x, y) == r.getPixel(x, y)) same++ }
             say("   pixels away from the paint left exactly as they were: $same of $out"); assertEquals(out, same) }
         t("select, first tap") { keep(Imaging.applyAlphaMask(china, Ai.selectTaps(app, china, listOf(PointF(200f, 170f) to true))), "ai-select-1") }
+        t("find the sky") { val m = Ai.sky(app, china); keep(Imaging.applyAlphaMask(china, m), "ai-sky-china"); val k = m.width / 640f; fun v(x: Int, y: Int) = m.getPixel((x * k).toInt(), (y * k).toInt()) and 255
+            say("   sky at the top corners ${v(20, 20)} and ${v(620, 20)}, on the roof ${v(200, 170)}, on the bush ${v(560, 400)}"); assertTrue(v(20, 20) > 230 && v(620, 20) > 230 && v(200, 170) < 20 && v(560, 400) < 20) }
+        t("no sky indoors") { val m = Ai.sky(app, cat); var on = 0; for (x in 0 until m.width step 3) for (y in 0 until m.height step 3) if (m.getPixel(x, y) and 255 > 127) on++; say("   sky found in the cat photo: $on points"); assertTrue(on < m.width * m.height / 9 / 20) }
         t("select, second tap takes a part away") { keep(Imaging.applyAlphaMask(china, Ai.selectTaps(app, china, listOf(PointF(200f, 170f) to true, PointF(230f, 380f) to false))), "ai-select-2") }
         t("depth and lens blur") { val d = Ai.depth(app, flower); keep(Ai.lensBlur(flower, d, d.autoFocus, 0.7f, 0.6f), "ai-blur-flower")
             say("   focus found at ${"%.2f".format(d.autoFocus)}, faces ${d.faces.size}, flower ${"%.2f".format(d.at(310f, 240f))}, leaves behind ${"%.2f".format(d.at(560f, 60f))}"); assertEquals("faces on a flower", 0, d.faces.size)
@@ -416,13 +444,52 @@ class DeviceTest {
         val ai = models(); val a = editor("china.jpg", "remove"); val v = a.view; val p = at(v)
         ui { v.brushRadiusImg = 20f }; var q = FloatArray(4); ui { q = floatArrayOf(p[0] + v.toViewX(405f), p[1] + v.toViewY(243f), p[0] + v.toViewX(500f), p[1] + v.toViewY(243f)) }
         drag(q[0], q[1], q[2], q[3]); shot("30-remove-paint"); val was = v.image; press(a, if (ai) "Remove it (AI)" else "Remove it"); until("the fill") { v.image !== was }; settle(a); shot("31-removed")
-        if (ai) { ui { a.selectTool("tap") }; settle(a); ui { q = floatArrayOf(p[0] + v.toViewX(200f), p[1] + v.toViewY(170f)) }; drag(q[0], q[1], q[0], q[1], steps = 1); until("the selection") { v.selectMask != null }; SystemClock.sleep(300); shot("32-select")
-            fun part(): Double { var m: Bitmap? = null; ui { m = v.selectMask }; return px(m!!).count { it and 255 > 127 } * 100.0 / (m!!.width * m!!.height) }
-            val sizes = listOf("Small part", "Larger part", "Whole thing").map { b -> var old: Bitmap? = null; ui { old = v.selectMask }; press(a, b); until(b) { v.selectMask !== old && v.selectMask != null }; SystemClock.sleep(300); part() }
+        if (ai) { ui { a.selectTool("mask") }; settle(a); press(a, "Object"); settle(a); ui { q = floatArrayOf(p[0] + v.toViewX(200f), p[1] + v.toViewY(170f)) }
+            fun plate(): Plate? { var m: Plate? = null; ui { m = v.pLayers.lastOrNull()?.mask?.parts?.get(0)?.plate }; return m }
+            fun part(): Double { val m = plate()!!; var n = 0; for (y in 0 until m.h) for (x in 0 until m.w) if (m.at(x, y) > 127) n++; return n * 100.0 / (m.w * m.h) }
+            drag(q[0], q[1], q[0], q[1], steps = 1); until("the selection") { plate() != null }; SystemClock.sleep(600); shot("32-select")
+            val sizes = listOf("Small part", "Larger part", "Whole thing").map { b -> val old = plate(); press(a, b); until(b) { plate() !== old }; SystemClock.sleep(400); part() }
             shot("32-select-whole"); say("one tap, three sizes: ${sizes.joinToString(", ") { "%.1f%%".format(it) }} of the picture"); assertTrue(sizes[0] <= sizes[1] + 0.5 && sizes[1] <= sizes[2] + 0.5 && sizes[2] > sizes[0])
-            press(a, "Adjust only this"); settle(a); slide(a, "Exposure", 0.15f); settle(a); shot("33-adjust-selection")
+            press(a, "Light"); settle(a); slide(a, "Exposure", 0.15f); settle(a); shot("33-adjust-selection")
             ui { a.selectTool("cutout") }; settle(a); press(a, "Subject"); until("the cut") { v.alphaMask != null }; settle(a); shot("34-cutout") }
         ui { a.selectTool("enlarge") }; shot("35-enlarge"); ui { a.finish() }
+    }
+
+    private fun penStroke(x0: Float, y0: Float, x1: Float, y1: Float, p0: Float, p1: Float, button: Boolean = false, palm: Boolean = false) { val t = SystemClock.uptimeMillis()
+        fun ev(a: Int, k: Float, n: Int = 1): MotionEvent { val pr = Array(n) { i -> MotionEvent.PointerProperties().apply { id = i; toolType = if (i == 0) MotionEvent.TOOL_TYPE_STYLUS else MotionEvent.TOOL_TYPE_FINGER } }
+            val co = Array(n) { i -> MotionEvent.PointerCoords().apply { if (i == 0) { x = x0 + (x1 - x0) * k; y = y0 + (y1 - y0) * k; pressure = p0 + (p1 - p0) * k; size = 0.1f } else { x = x0 + 260 + 120 * k; y = y0 + 330 + 60 * k; pressure = 1f; size = 1f } } }
+            return MotionEvent.obtain(t, SystemClock.uptimeMillis(), a, n, pr, co, 0, if (button) MotionEvent.BUTTON_STYLUS_PRIMARY else 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_STYLUS or android.view.InputDevice.SOURCE_TOUCHSCREEN, 0) }
+        send(ev(MotionEvent.ACTION_DOWN, 0f)); if (palm) send(ev(MotionEvent.ACTION_POINTER_DOWN or (1 shl 8), 0.05f, 2))
+        for (i in 1..20) { send(ev(MotionEvent.ACTION_MOVE, i / 20f, if (palm) 2 else 1)); SystemClock.sleep(9) }
+        if (palm) send(ev(MotionEvent.ACTION_POINTER_UP or (1 shl 8), 1f, 2)); send(ev(MotionEvent.ACTION_UP, 1f)); ins.waitForIdleSync() }
+
+    @Test fun e9_masksByTouchAndPen() {
+        val a = editor("china.jpg", "mask"); val v = a.view; val p = at(v); shot("60-mask"); count(a, "Mask, new", v)
+        fun q(x: Float, y: Float): FloatArray { var r = FloatArray(2); ui { r = floatArrayOf(p[0] + v.toViewX(x), p[1] + v.toViewY(y)) }; return r }
+        fun part(i: Int = 0): Part { var r: Part? = null; ui { r = v.pLayers[v.selectedPLayer].mask!!.parts[i] }; return r!! }
+        press(a, "Linear"); settle(a); shot("61-linear"); count(a, "Mask, gradient", v); val l0 = part().p
+        var h = q(l0[2] * 640, l0[3] * 640); var g = q(l0[2] * 640 + 60, l0[3] * 640 + 40); drag(h[0], h[1], g[0], g[1]); settle(a); val l1 = part().p; assertTrue("the end did not follow", l1[2] > l0[2] + 0.05f); assertEquals(l0[0], l1[0], 1e-4f)
+        press(a, "Undo"); settle(a); assertEquals(l0[2], part().p[2], 1e-4f); press(a, "Redo"); settle(a)
+        press(a, "Light"); settle(a); slide(a, "Exposure", -0.2f); settle(a); shot("62-linear-light"); count(a, "Mask, light", v)
+        var full: Bitmap? = null; ui { full = v.flatten() }; val x = px(asset("china.jpg")); val y = px(full!!); var low = 0; for (i in 640 * 380 until x.size) if (x[i] != y[i]) low++; assertEquals("the ground changed under a mask for the sky", 0, low); assertNotEquals(x[640 * 5 + 300], y[640 * 5 + 300])
+        // A brush, first by finger.
+        press(a, "New"); press(a, "Brush"); settle(a); ui { v.brushRadiusImg = 22f; v.brushSoft = 0.3f }; h = q(120f, 200f); g = q(300f, 200f); drag(h[0], h[1], g[0], g[1], steps = 24); settle(a); shot("63-brush"); count(a, "Mask, brush", v)
+        fun wide(px: Int): Int { val m = part().plate!!; val k = m.w / 640f; return ((0 until m.h).count { m.at((px * k).toInt(), it) > 127 } / k).toInt() }
+        val finger = wide(200); assertTrue("finger painted $finger px", finger in 28..48)
+        // Then by pen: pressed from light to hard, with a palm resting beside it.
+        val before = part().plate!!; var z0 = 0f; ui { z0 = v.zoom }; h = q(340f, 260f); g = q(600f, 260f); penStroke(h[0], h[1], g[0], g[1], 0.05f, 1f, palm = true); settle(a); shot("64-pen")
+        fun wideAt(px: Int, y0: Int, y1: Int): Int { val m = part().plate!!; val k = m.w / 640f; return (((y0 * k).toInt() until (y1 * k).toInt()).count { m.at((px * k).toInt(), it) > 127 } / k).toInt() }
+        val thin = wideAt(365, 215, 305); val thick = wideAt(575, 215, 305); var z1 = 0f; ui { z1 = v.zoom }; say("pen: $thin px wide where it was light, $thick px where it pressed; finger $finger px; the palm changed nothing: zoom $z0 to $z1"); assertTrue(thick > thin + 8); assertEquals(z0, z1, 1e-3f)
+        val m = part().plate!!; val k = m.w / 640f; assertEquals("the palm painted", 0, m.at((520 * k).toInt(), (400 * k).toInt()))
+        // The side button takes away.
+        h = q(400f, 260f); g = q(560f, 260f); penStroke(h[0], h[1], g[0], g[1], 1f, 1f, button = true); settle(a); assertEquals("the button did not erase", 0, wideAt(480, 235, 285)); assertNotSame(before, part().plate)
+        // Now fingers move the photo and do not paint.
+        val was = part().plate; pinch(p[0] + v.width / 2f, p[1] + v.height / 2f, 90f, 260f); settle(a); h = q(300f, 300f); drag(h[0], h[1], h[0] - 90, h[1] - 60); settle(a); assertSame("a finger painted after the pen", was, part().plate); shot("65-pen-then-finger")
+        press(a, "Fingers paint too"); h = q(320f, 330f); drag(h[0], h[1], h[0] + 60, h[1]); settle(a); assertNotSame(was, part().plate)
+        // Pieces: a color, taken away from a radial.
+        press(a, "New"); press(a, "Radial"); settle(a); shot("66-radial"); press(a, "Subtract"); shot("67-subtract"); press(a, "Color"); settle(a); ui { v.resetZoom() }; settle(a); h = q(600f, 60f); drag(h[0], h[1], h[0], h[1], steps = 1); settle(a); assertEquals(4, part(1).p.size); shot("68-color"); count(a, "Mask, two pieces", v)
+        if (models()) { press(a, "New"); press(a, "Sky"); until("the sky") { v.pLayers.any { it.name == "Sky" } }; SystemClock.sleep(500); shot("69-sky-found"); slide(a, "Exposure", -0.12f); settle(a); SystemClock.sleep(1300); shot("70-sky-darker") }
+        press(a, "More"); SystemClock.sleep(400); shot("71-mask-more"); ui { a.finish() }
     }
 
     @Test fun e5_collage() {

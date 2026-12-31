@@ -85,12 +85,12 @@ class Stroker(from: Plate, private val hard: Float, private val erase: Boolean, 
     private val ref = FloatArray(4)
     var touched = false; private set
 
-    /** x, y and [r] in plate pixels, [f] strength 0..1. */
-    fun to(x: Float, y: Float, r: Float, f: Float) {
+    /** x, y and [r] in plate pixels, [f] strength 0..1. Answers left, top, right, bottom of what may have changed. */
+    fun to(x: Float, y: Float, r: Float, f: Float): IntArray? {
         val p = floatArrayOf(x, y, max(0.35f, r), f.coerceIn(0f, 1f)); val q = last ?: p; last = p; look(x, y, r)
         val m = max(p[2], q[2]) + 1.5f
         val x0 = max(0, floor(min(p[0], q[0]) - m).toInt()); val x1 = min(w - 1, (max(p[0], q[0]) + m).toInt()); val y0 = max(0, floor(min(p[1], q[1]) - m).toInt()); val y1 = min(h - 1, (max(p[1], q[1]) + m).toInt())
-        if (x0 > x1 || y0 > y1) return
+        if (x0 > x1 || y0 > y1) return null
         val dx = p[0] - q[0]; val dy = p[1] - q[1]; val d2 = dx * dx + dy * dy
         for (ty in (y0 shr Plate.S)..(y1 shr Plate.S)) for (tx in (x0 shr Plate.S)..(x1 shr Plate.S)) {
             val t = ty * tw + tx; var c = cover[t]; var out: ByteArray? = null; val old = base.tiles[t]
@@ -113,7 +113,11 @@ class Stroker(from: Plate, private val hard: Float, private val erase: Boolean, 
                 out!![i] = ((if (erase) b * (1 - v) else b + (255 - b) * v) + 0.5f).toInt().toByte(); touched = true
             }
         }
+        return intArrayOf(x0, y0, x1 + 1, y1 + 1)
     }
+
+    /** The value at a plate pixel with the stroke so far. */
+    fun at(x: Int, y: Int): Int { val t = now[(y shr Plate.S) * tw + (x shr Plate.S)] ?: return 0; return t[((y and Plate.M) shl Plate.S) or (x and Plate.M)].toInt() and 255 }
 
     /** What the middle of the brush stands on: its color, and how much that color varies there. */
     private fun look(x: Float, y: Float, r: Float) { val g = guide ?: return
@@ -138,9 +142,16 @@ class Stroker(from: Plate, private val hard: Float, private val erase: Boolean, 
  * [p] by kind. LINEAR: x and y where it is full, x and y where it ends.
  * RADIAL: middle x, y, half width, half height, angle, feather 0..1.
  * COLOR: reach, then OKLab for every color picked. LIGHT: from, to, softness.
+ * Painted kinds: feather 0..100.
  */
 class Part(val by: By, val join: Join = Join.ADD, val invert: Boolean = false, val p: FloatArray = FloatArray(0), val plate: Plate? = null) {
     fun with(join: Join = this.join, invert: Boolean = this.invert, p: FloatArray = this.p, plate: Plate? = this.plate) = Part(by, join, invert, p, plate)
+    val feather: Float get() = if (by.painted) p.getOrElse(0) { 0f } else 0f
+
+    /** The plate as it counts, its edge softened. */
+    val soft: Plate? by lazy { val t = plate; val f = feather
+        if (t == null || f <= 0f || t.isEmpty) t else { val a = FloatArray(t.w * t.h); val o = IntArray(t.w); for (y in 0 until t.h) { t.line(y, o); for (x in 0 until t.w) a[y * t.w + x] = o[x] / 255f }
+            Planes.gauss(a, t.w, t.h, f * max(t.w, t.h) / 2048f); Plate.of(a, t.w, t.h) } }
 }
 
 /** Which part of the picture an edit touches: pieces, joined in order. Never changed, only replaced. */
@@ -188,7 +199,7 @@ class MaskSet(val parts: List<Part>, val invert: Boolean = false) {
                 val i0 = y * photo.w; val s = max(0.004f, p[2])
                 for (x in 0 until w) { val i = i0 + x; val v = photo.r[i] * 0.299f + photo.g[i] * 0.587f + photo.b[i] * 0.114f
                     row[x] = (if (p[0] <= 0f) 1f else 1f - smooth((p[0] - v) / s)) * (if (p[1] >= 1f) 1f else 1f - smooth((v - p[1]) / s)) } }
-            else -> { val t = q.plate; if (t == null) { java.util.Arrays.fill(row, 0f); return }
+            else -> { val t = q.soft; if (t == null) { java.util.Arrays.fill(row, 0f); return }
                 for (x in 0 until w) { val cx = x + 0.5f; row[x] = t.sample((m[0] * cx + m[1] * cy + m[2]) / lw, (m[3] * cx + m[4] * cy + m[5]) / lh) } }
         }
     }

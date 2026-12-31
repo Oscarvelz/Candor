@@ -62,16 +62,18 @@ class PLayer(
     var outline: Int = 0, var outlineColor: Int = Color.WHITE,
     /** Size of the layer's own space. A photo's is its bitmap; the others span the picture they were made on. */
     val lw: Int = bitmap.width, val lh: Int = bitmap.height,
-    private val cache: LayerCache = LayerCache()
+    private val cache: LayerCache = LayerCache(),
+    /** Which part of the picture an adjustment or a fill touches, or null for all of it. */
+    var mask: com.oscarvelz.candor.engine.MaskSet? = null
 ) {
     /** The same layer for the history or the render thread: numbers copied, pixels shared. */
     fun snap(shareCache: Boolean = true): PLayer = PLayer(id, name, bitmap, srcBitmap, alphaMask, cx, cy, scale, rotation,
         opacity, visible, flipH, feather, shadow, bright, contrast, sat, kind, mode, clip, locked, grade?.copy(), lookId,
-        fill, shadowBlur, shadowDist, outline, outlineColor, lw, lh, if (shareCache) cache else LayerCache())
+        fill, shadowBlur, shadowDist, outline, outlineColor, lw, lh, if (shareCache) cache else LayerCache(), mask)
 
     fun twin(): PLayer = PLayer(System.nanoTime(), "$name copy", bitmap, srcBitmap, alphaMask, cx, cy, scale, rotation,
         opacity, visible, flipH, feather, shadow, bright, contrast, sat, kind, mode, clip, false, grade?.copy(), lookId,
-        fill, shadowBlur, shadowDist, outline, outlineColor, lw, lh)
+        fill, shadowBlur, shadowDist, outline, outlineColor, lw, lh, mask = mask)
 
     /** Tell the caches that the mask was painted on. */
     fun maskTouched() { cache.maskVersion++ }
@@ -90,6 +92,11 @@ class PLayer(
         return Bitmap.createBitmap(max(1, (lw * k).toInt()), max(1, (lh * k).toInt()), Bitmap.Config.ARGB_8888)
             .apply { eraseColor(if (shown) Color.WHITE else Color.BLACK) }
     }
+
+    /** Adjustments and fills keep their mask in pieces; one that came as a picture (an older draft) becomes a brush piece. */
+    fun pieces(): PLayer { val a = alphaMask
+        if (kind != Kind.PHOTO && a != null) { mask = com.oscarvelz.candor.engine.MaskSet(listOf(com.oscarvelz.candor.engine.Part(com.oscarvelz.candor.engine.By.BRUSH, p = floatArrayOf(feather.toFloat()), plate = plateOf(a)))); alphaMask = null; feather = 0 }
+        return this }
 
     /** Layer-local px (centred) -> base-image px. */
     fun matrix(): Matrix = Matrix().apply {
@@ -130,11 +137,14 @@ class PLayer(
         fun a(v: Any?) { h = h * 31 + (v?.hashCode() ?: 0) }
         a(System.identityHashCode(alphaMask)); a(maskVersion); a(cx); a(cy); a(scale); a(rotation); a(opacity); a(visible); a(flipH)
         a(feather); a(shadow); a(bright); a(contrast); a(sat); a(mode.ordinal); a(clip); a(grade); a(grade?.curves?.contentHashCode()); a(fill)
-        a(shadowBlur); a(shadowDist); a(outline); a(outlineColor)
+        a(mask?.let { System.identityHashCode(it) }); a(shadowBlur); a(shadowDist); a(outline); a(outlineColor)
         return h
     }
 
-    companion object { const val MASK_MAX = 2048 }
+    companion object { const val MASK_MAX = 2048
+        fun plateOf(b: Bitmap): com.oscarvelz.candor.engine.Plate { val r = IntArray(b.width); return com.oscarvelz.candor.engine.Plate.of(b.width, b.height) { y, o -> b.getPixels(r, 0, b.width, 0, y, b.width, 1); for (x in r.indices) o[x] = r[x] and 255 } }
+        fun bitmapOf(p: com.oscarvelz.candor.engine.Plate): Bitmap { val b = Bitmap.createBitmap(p.w, p.h, Bitmap.Config.ARGB_8888); val o = IntArray(p.w); for (y in 0 until p.h) { p.line(y, o); for (x in o.indices) o[x] = (255 shl 24) or (o[x] * 0x010101); b.setPixels(o, 0, p.w, 0, y, p.w, 1) }; return b }
+    }
 }
 
 /** Derived pictures of a layer, kept until something they depend on changes. */

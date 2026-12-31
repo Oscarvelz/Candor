@@ -8,26 +8,102 @@ import kotlin.math.sqrt
 object Matte {
 
     /**
-     * A model answers at 256 to 1024 px. This re-draws its edge along the
-     * edges of the photo itself: in the uncertain band the mask follows the
-     * picture (guided filter), everywhere else it stays what the model said.
+     * A model answers at 256 to 1024 px. This draws its edge again along the
+     * edges of the photo itself, judged by color and not only by brightness,
+     * twice over: leaves, fur and rooftops come back that the model only
+     * hinted at. [cell] is how many pixels one answer of the model covers.
+     * Worked in bands, so memory stays level however large the photo.
      */
-    fun refine(px: IntArray, w: Int, h: Int, mask: FloatArray, radius: Int = max(3, max(w, h) / 180)): FloatArray {
-        val y = FloatArray(w * h)
-        Par.rows(h) { a, b -> for (i in a * w until b * w) y[i] = Planes.luma(px[i]) }
-        val (ga, gb) = Planes.guided(y, mask, w, h, radius, 0.0006f)
-        val band = mask.copyOf()
-        // How undecided is the neighbourhood? 0 deep inside or outside, 1 on the edge.
-        Planes.gauss(band, w, h, radius * 0.9f)
-        val out = FloatArray(w * h)
-        Par.rows(h) { a, b -> for (i in a * w until b * w) {
-            val u = Lut.Eval.smooth(0.02f, 0.25f, band[i] * (1 - band[i]) * 4f)
-            var g = (ga[i] * y[i] + gb[i]).coerceIn(0f, 1f)
-            g = Lut.Eval.smooth(0.06f, 0.94f, g)
-            out[i] = (mask[i] + (g - mask[i]) * u).coerceIn(0f, 1f)
-        } }
+    fun refine(px: IntArray, w: Int, h: Int, mask: FloatArray, cell: Float = max(w, h) / 256f): FloatArray {
+        val r = max(2, (cell * 1.28f + 0.5f).toInt()); val out = FloatArray(w * h); val edge = 5 * r + 2; val rows = max(96, 700_000 / w)
+        for (y0 in 0 until h step rows) {
+            val y1 = min(h, y0 + rows); val a = max(0, y0 - edge); val b = min(h, y1 + edge); val n = b - a
+            val m = mask.copyOfRange(a * w, b * w)
+            // How undecided is the neighborhood? 0 deep inside or outside, 1 on the edge.
+            val band = m.copyOf(); Planes.gauss(band, w, n, r * 1.2f)
+            val any = band.any { it > 0.004f && it < 0.996f }
+            if (any) {
+                val g = Guided(px, w, n, a * w, r)
+                val p = g.run(g.run(m))
+                Par.rows(y1 - y0) { p0, p1 -> for (i in p0 * w until p1 * w) { val j = i + (y0 - a) * w
+                    val u = Lut.Eval.smooth(0.02f, 0.25f, band[j] * (1 - band[j]) * 4f); out[y0 * w + i] = (m[j] + (p[j] - m[j]) * u).coerceIn(0f, 1f) } }
+            } else System.arraycopy(mask, y0 * w, out, y0 * w, (y1 - y0) * w)
+        }
         return out
     }
+
+    /** The guided filter with color as its guide. What depends only on the photo is worked out once. */
+    private class Guided(px: IntArray, private val w: Int, private val h: Int, from: Int, private val r: Int) {
+        private val n = w * h; private val tmp = FloatArray(n)
+        private val c = Array(3) { k -> FloatArray(n) { ((px[from + it] ushr (16 - 8 * k)) and 255) / 255f } }
+        private val m = Array(3) { box(c[it]) }
+        /** The inverse of the color spread around each pixel: rr rg rb gg gb bb. */
+        private val inv = Array(6) { q -> val i = intArrayOf(0, 0, 0, 1, 1, 2)[q]; val j = intArrayOf(0, 1, 2, 1, 2, 2)[q]; box(FloatArray(n) { c[i][it] * c[j][it] }).also { v -> Par.rows(h) { a, b -> for (t in a * w until b * w) v[t] = v[t] - m[i][t] * m[j][t] + if (i == j) 1e-4f else 0f } } }
+        init { Par.rows(h) { a, b -> for (t in a * w until b * w) {
+            val rr = inv[0][t]; val rg = inv[1][t]; val rb = inv[2][t]; val gg = inv[3][t]; val gb = inv[4][t]; val bb = inv[5][t]
+            val x = gg * bb - gb * gb; val y = gb * rb - rg * bb; val z = rg * gb - gg * rb; val d = 1f / max(1e-13f, rr * x + rg * y + rb * z)
+            inv[0][t] = x * d; inv[1][t] = y * d; inv[2][t] = z * d; inv[3][t] = (rr * bb - rb * rb) * d; inv[4][t] = (rb * rg - rr * gb) * d; inv[5][t] = (rr * gg - rg * rg) * d } } }
+        private fun box(v: FloatArray) = FloatArray(n).also { Planes.box(v, it, w, h, r, tmp) }
+
+        fun run(p: FloatArray): FloatArray {
+            val mp = box(p); val v = Array(3) { k -> box(FloatArray(n) { c[k][it] * p[it] }) }; val q = FloatArray(n)
+            Par.rows(h) { a, b -> for (t in a * w until b * w) {
+                val x = v[0][t] - m[0][t] * mp[t]; val y = v[1][t] - m[1][t] * mp[t]; val z = v[2][t] - m[2][t] * mp[t]
+                val ar = inv[0][t] * x + inv[1][t] * y + inv[2][t] * z; val ag = inv[1][t] * x + inv[3][t] * y + inv[4][t] * z; val ab = inv[2][t] * x + inv[4][t] * y + inv[5][t] * z
+                v[0][t] = ar; v[1][t] = ag; v[2][t] = ab; q[t] = mp[t] - ar * m[0][t] - ag * m[1][t] - ab * m[2][t] } }
+            val o = Array(3) { box(v[it]) }; val f = box(q)
+            Par.rows(h) { a, b -> for (t in a * w until b * w) f[t] = Lut.Eval.smooth(0.1f, 0.9f, o[0][t] * c[0][t] + o[1][t] * c[1][t] + o[2][t] * c[2][t] + f[t]) }
+            return f
+        }
+    }
+
+    /**
+     * For a mask with an even side, as a sky is: near its border every pixel
+     * is placed on the line between the color of the sky and the color of
+     * what stands before it, which finds the sky between leaves and wires.
+     */
+    fun between(px: IntArray, w: Int, h: Int, mask: FloatArray, r: Int = max(3, max(w, h) / 60)): FloatArray {
+        // Colors of broad areas need no detail: they are gathered on a quarter of the size.
+        val q = max(1, max(w, h) / 700); val sw = (w + q - 1) / q; val sh = (h + q - 1) / q; val rr = max(1, r / q)
+        val lo = FloatArray(sw * sh) { 1f }; val hi = FloatArray(sw * sh); val col = Array(3) { FloatArray(sw * sh) }; val cnt = IntArray(sw * sh)
+        for (y in 0 until h) for (x in 0 until w) { val i = y * w + x; val j = y / q * sw + x / q; val v = mask[i]; if (v < lo[j]) lo[j] = v; if (v > hi[j]) hi[j] = v; cnt[j]++; for (k in 0..2) col[k][j] += ((px[i] ushr (16 - 8 * k)) and 255) / 255f }
+        for (k in 0..2) for (j in cnt.indices) col[k][j] /= cnt[j]
+        val inS = Surround.spread(lo, sw, sh, max(1, rr / 2), false); val outS = Surround.spread(hi, sw, sh, max(1, rr / 2), true)
+        val a = FloatArray(sw * sh) { if (inS[it] > 0.9f) 1f else 0f }; val b = FloatArray(sw * sh) { if (outS[it] < 0.1f) 1f else 0f }
+        fun gather(on: FloatArray): Array<FloatArray> { val got = FloatArray(sw * sh); val o = Array(5) { FloatArray(sw * sh) }
+            for (s in floatArrayOf(rr * 1.2f, rr * 4f)) { val ww = on.copyOf(); Planes.gauss(ww, sw, sh, s)
+                val c = Array(3) { k -> FloatArray(sw * sh) { col[k][it] * on[it] }.also { Planes.gauss(it, sw, sh, s) } }; val sq = FloatArray(sw * sh) { (col[0][it] * col[0][it] + col[1][it] * col[1][it] + col[2][it] * col[2][it]) * on[it] }; Planes.gauss(sq, sw, sh, s)
+                for (i in ww.indices) { val t = (ww[i] / 0.02f).coerceAtMost(1f) * (1 - got[i]); if (t <= 0f) continue; val e = 1f / max(1e-6f, ww[i]); var m2 = 0f
+                    for (k in 0..2) { val v = c[k][i] * e; o[k][i] += v * t; m2 += v * v }; o[3][i] += max(0f, sq[i] * e - m2) * t; got[i] += t } }
+            for (i in got.indices) if (got[i] > 0f) for (k in 0..3) o[k][i] /= got[i]; o[4] = got; return o }
+        val f = gather(a); val g = gather(b); val near = FloatArray(sw * sh) { (1 - a[it]) * (1 - b[it]) }; Planes.gauss(near, sw, sh, rr * 0.35f)
+        val out = FloatArray(w * h)
+        Par.rows(h) { y0, y1 -> val s = Planes.Sampler(sw, sh); val F = FloatArray(5); val B = FloatArray(5); val c = FloatArray(3)
+            for (y in y0 until y1) { s.row((y + 0.5f) / (sh * q)); for (x in 0 until w) { val i = y * w + x; s.col((x + 0.5f) / (sw * q)); val n = s.at(near); if (n < 0.004f) { out[i] = mask[i]; continue }
+                for (k in 0..4) { F[k] = s.at(f[k]); B[k] = s.at(g[k]) }
+                var dd = 0f; var t = 0f; for (k in 0..2) { c[k] = ((px[i] ushr (16 - 8 * k)) and 255) / 255f; val d = F[k] - B[k]; dd += d * d; t += (c[k] - B[k]) * d }
+                val sure = dd / (dd + 0.0008f + 0.5f * (F[3] + B[3])) * min(F[4], B[4]) * n.coerceAtMost(1f)
+                out[i] = (mask[i] + (Lut.Eval.smooth(0.05f, 0.95f, t / max(1e-6f, dd)) - mask[i]) * sure).coerceIn(0f, 1f) } } }
+        return out
+    }
+
+    /**
+     * Keep the pieces that matter: a mask often carries specks, and holes no
+     * larger than a speck. Anything under [share] of the largest piece goes.
+     */
+    fun tidy(m: FloatArray, w: Int, h: Int, share: Float = 0.012f) { for (on in booleanArrayOf(true, false)) {
+        val id = IntArray(w * h); val size = arrayListOf(0); val stack = IntArray(w * h)
+        for (s in 0 until w * h) { if (id[s] != 0 || (m[s] > 0.5f) != on) continue
+            val k = size.size; var top = 0; stack[top++] = s; id[s] = k; var c = 0
+            while (top > 0) { val i = stack[--top]; c++; val x = i % w
+                fun go(j: Int) { if (id[j] == 0 && (m[j] > 0.5f) == on) { id[j] = k; stack[top++] = j } }
+                if (x > 0) go(i - 1); if (x < w - 1) go(i + 1); if (i >= w) go(i - w); if (i < w * h - w) go(i + w) }
+            size.add(c) }
+        val most = size.max() * (if (on) share else share / 4)
+        if (size.all { it == 0 || it >= most }) continue
+        // The soft rim of a dropped speck goes with it.
+        for (i in id.indices) if (id[i] != 0 && size[id[i]] < most) m[i] = if (on) 0f else 1f
+    } }
 
     /**
      * Take the old background's colour out of half-transparent edge pixels,

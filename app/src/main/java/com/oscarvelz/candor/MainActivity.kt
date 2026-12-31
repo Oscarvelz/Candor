@@ -104,7 +104,7 @@ class MainActivity : ComponentActivity() {
             Job("Collage", "Up to twelve photos", "collage", R.drawable.ic_tool_collage),
             Job("Remove", "People, objects, marks", "remove", R.drawable.ic_tool_remove),
             Job("Cutout", "Take the background away", "cutout", R.drawable.ic_tool_cutout),
-            Job("Select", "Touch what you mean", "tap", R.drawable.ic_tool_tap),
+            Job("Mask", "Light only this part", "mask", R.drawable.ic_tool_mask),
             Job("Portrait blur", "Background melts away", "blur", R.drawable.ic_tool_blur),
             Job("Enhance", "Less noise, more size", "enlarge", R.drawable.ic_tool_enlarge)
         )

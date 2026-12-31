@@ -198,11 +198,11 @@ object Ai {
         val w = max(1, (src.width * k).toInt()); val h = max(1, (src.height * k).toInt())
         val s = if (k < 1f) Bitmap.createScaledBitmap(Mips.forScale(src, k), w, h, true) else src
         val px = pixels(s)
-        if (area == null) return grayBitmap(Matte.refine(px, w, h, enlarge(m, mw, mh, w, h)), w, h)
+        if (area == null) return grayBitmap(Matte.refine(px, w, h, enlarge(m, mw, mh, w, h), max(w / mw.toFloat(), h / mh.toFloat())), w, h)
         // Only the part that was looked at; everything around it is not selected.
         val x0 = (area.left * k).toInt(); val y0 = (area.top * k).toInt(); val aw = max(2, min(w - x0, Math.ceil(area.width() * k.toDouble()).toInt())); val ah = max(2, min(h - y0, Math.ceil(area.height() * k.toDouble()).toInt()))
         val cut = IntArray(aw * ah) { px[(y0 + it / aw) * w + x0 + it % aw] }
-        val fine = Matte.refine(cut, aw, ah, enlarge(m, mw, mh, aw, ah)); val out = FloatArray(w * h)
+        val fine = Matte.refine(cut, aw, ah, enlarge(m, mw, mh, aw, ah), max(aw / mw.toFloat(), ah / mh.toFloat())); val out = FloatArray(w * h)
         for (y in 0 until ah) System.arraycopy(fine, y * aw, out, (y0 + y) * w + x0, aw)
         return grayBitmap(out, w, h)
     }
@@ -300,7 +300,7 @@ object Ai {
     }
 
     /** The model's leaning as a soft yes or no. Cut hard at 256 px, as it once was, it left stairs. */
-    private fun sure(v: FloatArray) = FloatArray(v.size) { 1f / (1f + exp(-v[it].coerceIn(-20f, 20f) * 1.6f)) }
+    private fun sure(v: FloatArray) = FloatArray(v.size) { 1f / (1f + exp(-v[it].coerceIn(-20f, 20f) * 1.6f)) }.also { Matte.tidy(it, 256, 256, 0.03f) }
 
     /** For a thing that fills less than half the photo: ask again looking only at its surroundings. */
     private fun closer(ctx: Context, src: Bitmap, taps: List<Pair<PointF, Boolean>>, far: FloatArray): Bitmap? {
@@ -353,6 +353,22 @@ object Ai {
                 }]
             }
         } finally { open.forEach { it.close() } }
+    }
+
+    // ---------- sky ----------
+
+    /** Where the sky is, white = sky, or all black when there is none. */
+    fun sky(ctx: Context, src: Bitmap): Bitmap = job(Pack.DEPTH) {
+        // The depth model was taught that the sky is endlessly far: it answers exactly nothing there, and more than nothing everywhere else.
+        val size = 518; val sess = session(ctx, Pack.DEPTH)
+        val raw = fTensor(square(src, size, size), longArrayOf(1, 3, size.toLong(), size.toLong())).use { t -> sess.run(mapOf(sess.inputNames.first() to t)).use { first(it) } }
+        val far = max(1e-3f, raw.max()); val m = FloatArray(raw.size) { 1f - Lut.Eval.smooth(0.0015f, 0.014f, raw[it] / far) }
+        Matte.tidy(m, size, size, 0.01f)
+        if (m.count { it > 0.5f } < m.size / 250) return@job grayBitmap(FloatArray(16), 4, 4)
+        val k = min(1f, 2048f / max(src.width, src.height)); val w = max(1, (src.width * k).toInt()); val h = max(1, (src.height * k).toInt())
+        val px = pixels(if (k < 1f) Bitmap.createScaledBitmap(Mips.forScale(src, k), w, h, true) else src)
+        val a = Matte.refine(px, w, h, enlarge(m, size, size, w, h), max(w, h) / 256f)
+        grayBitmap(Matte.between(px, w, h, a), w, h)
     }
 
     // ---------- noise ----------

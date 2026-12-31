@@ -72,7 +72,9 @@ class Scene(
     val baseMaskVersion: Int = 0,
     /** Move in progress: base placed by this matrix inside its own frame. */
     val basePlace: Matrix? = null,
-    val ground: Int? = null
+    val ground: Int? = null,
+    /** Lay a wash of color over what this layer's mask covers. */
+    val wash: Long = 0L
 )
 
 /**
@@ -183,6 +185,8 @@ object Compositor {
         // A deep photo (RAW) is drawn through a deep frame, so its extra depth reaches the working picture.
         val frame = Bitmap.createBitmap(w, h, if (s.base.config == Bitmap.Config.RGBA_F16) Bitmap.Config.RGBA_F16 else Bitmap.Config.ARGB_8888)
         val acc: Px
+        // The photo before any edit: color and light masks read it, so an edit never moves its own mask.
+        var shot: Px? = null
         run {
             val c = Canvas(frame)
             c.save(); c.concat(view); c.clipRect(0f, 0f, bw, bh)
@@ -191,6 +195,7 @@ object Compositor {
             drawFrom(c, s.base, bw, bh, k, copyPaint(null, 255))
             c.restore()
             acc = read(frame)
+            if (s.layers.any { it.mask?.asksPixels == true && (it.visible || it.id == s.wash) }) shot = acc.copy()
             s.baseMask?.let { m -> val mp = maskPixels(m, view, bw, bh, k, frame, w, h); mulAlpha(acc, mp, w, h) }
         }
         val place = Place(-tx / k / bw, -ty / k / bh, 1f / (k * bw), 1f / (k * bh), k, bw / bh, max(bw, bh).toInt())
@@ -204,13 +209,13 @@ object Compositor {
             while (j < ls.size && ls[j].clip) j++
             val clipped = if (l.kind == Kind.ADJUST) emptyList() else ls.subList(i + 1, j).filter { it.visible && it.opacity > 0 }
             if (l.visible && l.opacity > 0) {
-                if (l.kind == Kind.ADJUST) adjust(acc, l, l.grade, place, view, k, frame, w, h, low, false)
+                if (l.kind == Kind.ADJUST) adjust(acc, l, l.grade, place, view, k, frame, w, h, low, shot)
                 else {
-                    val src = raster(l, view, k, frame, w, h, inPic, place, acc)
+                    val src = raster(l, view, k, frame, w, h, inPic, place, acc, shot)
                     if (src != null) {
                         for (cl in clipped) {
-                            if (cl.kind == Kind.ADJUST) adjust(src, cl, cl.grade, place, view, k, frame, w, h, low, true)
-                            else raster(cl, view, k, frame, w, h, inPic, place, null)?.let { Blend.over(src, it, cl.mode, cl.opacity, atop = true) }
+                            if (cl.kind == Kind.ADJUST) adjust(src, cl, cl.grade, place, view, k, frame, w, h, low, shot)
+                            else raster(cl, view, k, frame, w, h, inPic, place, null, shot)?.let { Blend.over(src, it, cl.mode, cl.opacity, atop = true) }
                         }
                         keepIn(src, w, h, inPic)
                         Blend.over(acc, src, l.mode, l.opacity)
@@ -221,6 +226,9 @@ object Compositor {
             if (l.kind == Kind.ADJUST) { i++; continue }
             i = j
         }
+        if (s.wash != 0L) s.layers.firstOrNull { it.id == s.wash }?.let { l -> covered(l, view, w, h, shot)?.let { c ->
+            Par.rows(h) { a, b -> for (y in a until b) for (x in 0 until w) { val i = y * w + x; if (x < inPic[0] || x >= inPic[2] || y < inPic[1] || y >= inPic[3]) continue
+                val t = c[i] * 0.52f; acc.r[i] += (0.93f - acc.r[i]) * t; acc.g[i] += (0.24f - acc.g[i]) * t; acc.b[i] += (0.22f - acc.b[i]) * t; if (acc.a[i] < t) acc.a[i] = t } } } }
         frame.recycle()
         return acc
     }
@@ -238,13 +246,14 @@ object Compositor {
     }
 
     /** One photo or fill layer as pixels in the frame, its mask already applied. Shadow and outline go in first. */
-    private fun raster(l: PLayer, view: Matrix, k: Float, frame: Bitmap, w: Int, h: Int, inPic: IntArray, place: Place, under: Px?): Px? {
+    private fun raster(l: PLayer, view: Matrix, k: Float, frame: Bitmap, w: Int, h: Int, inPic: IntArray, place: Place, under: Px?, shot: Px?): Px? {
         val m = Matrix(view).apply { preConcat(l.matrix()) }
         val r = RectF(0f, 0f, l.lw.toFloat(), l.lh.toFloat())
         if (l.kind == Kind.FILL) {
             val px = Px(w, h)
             fill(px, w, h, l.fill ?: Paintwork(Color.BLACK), inPic, place)
             l.cover()?.let { c -> mulAlpha(px, maskPixels(c, m, r.right, r.bottom, k * l.scale, frame, w, h), w, h) }
+            covered(l, view, w, h, shot)?.let { c -> Par.rows(h) { a, b -> for (i in a * w until b * w) px.a[i] *= c[i] } }
             return px
         }
         m.mapRect(r)
@@ -327,16 +336,33 @@ object Compositor {
         }
     }
 
-    private fun adjust(acc: Px, l: PLayer, g: Grade?, place: Place, view: Matrix, k: Float, frame: Bitmap, w: Int, h: Int, low: Low, atop: Boolean) {
+    /** How much of a layer counts at each pixel of the frame, by the pieces of its mask. */
+    private fun covered(l: PLayer, view: Matrix, w: Int, h: Int, shot: Px?): FloatArray? {
+        val s = l.mask ?: return null
+        val inv = Matrix(); if (!Matrix(view).apply { preConcat(l.matrix()) }.invert(inv)) return null
+        val v = FloatArray(9); inv.getValues(v)
+        return FloatArray(w * h).also { s.fill(it, w, h, floatArrayOf(v[0], v[1], v[2], v[3], v[4], v[5]), l.lw.toFloat(), l.lh.toFloat(), shot) }
+    }
+
+    /** The mask of [l] as a picture, white where it counts, at most [side] on the long side. */
+    fun maskPicture(base: Bitmap, l: PLayer, side: Int = PLayer.MASK_MAX): Bitmap {
+        val k = min(1f, side / max(base.width, base.height).toFloat()); val w = max(1, (base.width * k).toInt()); val h = max(1, (base.height * k).toInt())
+        val shot = if (l.mask?.asksPixels == true) pixels(Scene(base), k, 0f, 0f, w, h, Low.of(Scene(base))) else null
+        val c = covered(l, Matrix().apply { setScale(w / base.width.toFloat(), h / base.height.toFloat()) }, w, h, shot) ?: FloatArray(w * h) { 1f }
+        return Bitmap.createBitmap(IntArray(w * h) { val v = (c[it] * 255 + 0.5f).toInt(); (255 shl 24) or (v * 0x010101) }, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    private fun adjust(acc: Px, l: PLayer, g: Grade?, place: Place, view: Matrix, k: Float, frame: Bitmap, w: Int, h: Int, low: Low, shot: Px?) {
         if (g == null || g.isNeutral && l.mode == Mode.NORMAL) return
         val cover = l.cover()
-        if (cover == null && l.opacity == 255 && l.mode == Mode.NORMAL) { Develop.run(acc, g, low.by[l.id], place); return }
+        val piece = covered(l, view, w, h, shot)
+        if (cover == null && piece == null && l.opacity == 255 && l.mode == Mode.NORMAL) { Develop.run(acc, g, low.by[l.id], place); return }
         val t = acc.copy()
         Develop.run(t, g, low.by[l.id], place)
         val m = cover?.let { maskPixels(it, Matrix(view).apply { preConcat(l.matrix()) }, l.lw.toFloat(), l.lh.toFloat(), k * l.scale, frame, w, h) }
         // The effect takes its strength from mask and opacity; the picture's own transparency stays.
         Par.rows(h) { a, b -> for (i in a * w until b * w) {
-            t.a[i] = if (m != null) Px.TO[m[i] and 255] else 1f
+            t.a[i] = (if (m != null) Px.TO[m[i] and 255] else 1f) * (if (piece != null) piece[i] else 1f)
         } }
         Blend.over(acc, t, l.mode, l.opacity, atop = true)
     }
