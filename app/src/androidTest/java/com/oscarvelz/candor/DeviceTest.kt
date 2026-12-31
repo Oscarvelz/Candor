@@ -33,6 +33,7 @@ import org.junit.runners.MethodSorters
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 
 /**
@@ -218,8 +219,8 @@ class DeviceTest {
     // ---------- the AI tools, with the published models ----------
 
     private fun models(): Boolean {
-        val src = File("/data/local/tmp/models"); if (!Pack.allReady(app)) for (f in Pack.FILES) { val s = File(src, f.file); if (s.canRead()) s.copyTo(Pack.file(app, f.file), true) }
-        return Pack.allReady(app)
+        val src = File("/data/local/tmp/models"); for (f in Pack.FILES + Pack.BEST) if (!Pack.has(app, f.file)) { val s = File(src, f.file); if (s.canRead()) s.copyTo(Pack.file(app, f.file), true) }
+        return Pack.allReady(app) && Pack.allReady(app, Pack.BEST)
     }
 
     @Test fun d1_aiTools() {
@@ -227,7 +228,10 @@ class DeviceTest {
         val cat = asset("chelsea.png"); val flower = asset("flower.jpg"); val china = asset("china.jpg")
         var most = 0
         fun t(n: String, f: () -> Unit) { val a = SystemClock.elapsedRealtime(); f(); val ms = SystemClock.elapsedRealtime() - a; val mi = Debug.MemoryInfo(); Debug.getMemoryInfo(mi); most = max(most, mi.totalPss + mi.totalSwappablePss); say("AI $n: $ms ms, the app holds ${mi.totalPss / 1000} MB after it") }
-        t("subject cutout") { keep(Imaging.applyAlphaMask(flower, Ai.cutoutGeneral(app, flower)), "ai-cutout-flower") }
+        t("subject cutout, quick") { keep(Imaging.applyAlphaMask(cat, Ai.cutoutGeneral(app, cat, false)), "ai-cutout-cat-quick") }
+        say("   this phone can run the best cutout: ${Ai.bestCutout(app)}")
+        t("subject cutout, best") { keep(Imaging.applyAlphaMask(cat, Ai.cutoutGeneral(app, cat, true)), "ai-cutout-cat-best") }
+        t("subject cutout, best, flower") { keep(Imaging.applyAlphaMask(flower, Ai.cutoutGeneral(app, flower, true)), "ai-cutout-flower") }
         t("person cutout model runs") { Ai.cutoutPeople(app, cat) }
         val m = Bitmap.createBitmap(640, 427, Bitmap.Config.ARGB_8888); Canvas(m).drawRoundRect(395f, 226f, 505f, 262f, 12f, 12f, Paint().apply { color = Color.WHITE })
         t("remove") { val r = Ai.inpaintAi(app, china, m); keep(r, "ai-remove-china"); var same = 0; var out = 0
@@ -239,8 +243,19 @@ class DeviceTest {
             say("   focus found at ${"%.2f".format(d.autoFocus)}, faces ${d.faces.size}, flower ${"%.2f".format(d.at(310f, 240f))}, leaves behind ${"%.2f".format(d.at(560f, 60f))}"); assertEquals("faces on a flower", 0, d.faces.size)
             keep(Bitmap.createBitmap(IntArray(d.w * d.h) { val v = (d.near[it] * 255).toInt(); Color.rgb(v, v, v) }, d.w, d.h, Bitmap.Config.ARGB_8888), "ai-depth-flower") }
         t("depth and lens blur, cat") { val d = Ai.depth(app, cat); keep(Ai.lensBlur(cat, d, d.at(180f, 150f), 0.8f, 0.6f), "ai-blur-cat") }
+        // Noise made by hand, so the clean photo is known and the gain can be measured.
+        val rnd = java.util.Random(5); val part = Bitmap.createBitmap(china, 40, 30, 480, 360)
+        val noisy = Bitmap.createBitmap(480, 360, Bitmap.Config.ARGB_8888).also { o -> for (y in 0 until 360) for (x in 0 until 480) { val c = part.getPixel(x, y); val n = { v: Int -> (v + rnd.nextGaussian() * 22).toInt().coerceIn(0, 255) }; o.setPixel(x, y, Color.rgb(n(Color.red(c)), n(Color.green(c)), n(Color.blue(c)))) } }
+        fun off(a: Bitmap): Double { var s = 0.0; for (y in 0 until 360) for (x in 0 until 480) { val p = a.getPixel(x, y); val q = part.getPixel(x, y); s += (Color.green(p) - Color.green(q)).let { it * it }.toDouble() }; return 10 * Math.log10(255.0 * 255 / (s / (480 * 360))) }
+        keep(noisy, "ai-noise-before"); say("   noise: ${"%.1f".format(off(noisy))} dB before")
+        for (b in listOf(false, true)) t("clean noise, ${if (b) "best" else "quick"}") { val r = Ai.clean(app, noisy, b)!!; keep(r, "ai-noise-${if (b) "best" else "quick"}"); say("   ${"%.1f".format(off(r))} dB after"); assertTrue(off(r) > off(noisy) + 3) }
+        // A small thing far away gets a second, closer look; both answers must agree on where it is.
+        val wide = Bitmap.createBitmap(2400, 1600, Bitmap.Config.ARGB_8888).also { o -> Canvas(o).apply { drawBitmap(china, null, android.graphics.RectF(0f, 0f, 2400f, 1600f), Paint(Paint.FILTER_BITMAP_FLAG)); drawCircle(1900f, 900f, 90f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(230, 60, 40) }) } }
+        t("select a small thing") { val s = Ai.selectTaps(app, wide, listOf(PointF(1900f, 900f) to true)); var u = 0; var v = 0; val k = 2400f / s.width
+            for (y in 0 until s.height) for (x in 0 until s.width) { val a = s.getPixel(x, y) and 255 > 127; val b = hypot(x * k - 1900.0, y * k - 900.0) <= 90; if (a && b) u++; if (a || b) v++ }
+            say("   overlap with the true disc: ${"%.3f".format(u / v.toDouble())}"); assertTrue(u > v * 0.95) }
         val small = Bitmap.createScaledBitmap(cat, 224, 150, true)
-        for (f in listOf(2, 4)) t("enlarge ${f}x from 224x150") { val r = Ai.upscale(app, small, f)!!; assertEquals(224 * f, r.width); keep(r, "ai-enlarge-$f") }
+        for (f in listOf(2, 4)) for (b in listOf(false, true)) t("enlarge ${f}x from 224x150, ${if (b) "best" else "quick"}") { val r = Ai.upscale(app, small, f, b)!!; assertEquals(224 * f, r.width); keep(r, "ai-enlarge-$f-${if (b) "best" else "quick"}") }
         // Every tool in a row: none may leave its working memory behind.
         assertTrue("the app still holds ${most / 1000} MB", most < 1_200_000)
     }

@@ -21,6 +21,13 @@ import kotlin.math.sqrt
  */
 object Imaging {
 
+    /** [t] of the way from [a] to [b], two photos of one size; transparency stays as in [a]. */
+    fun mix(a: Bitmap, b: Bitmap, t: Float): Bitmap {
+        val out = copy(a); val k = (t.coerceIn(0f, 1f) * 255 + 0.5f).toInt()
+        android.graphics.Canvas(out).drawBitmap(b, 0f, 0f, android.graphics.Paint().apply { alpha = k; xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_ATOP) })
+        return out
+    }
+
     fun copy(b: Bitmap): Bitmap = b.copy(Bitmap.Config.ARGB_8888, true)
 
     fun scaled(b: Bitmap, maxDim: Int): Bitmap {

@@ -39,7 +39,7 @@ import kotlin.math.min
  * The editor. Edits to light and colour are layers with a recipe, never
  * pixels: they can be reopened, masked, reordered or removed at any time,
  * and nothing needs an Apply button. Only the tools that make new pixels
- * (Remove, Cutout, Crop, Enlarge, Portrait blur) change the base photo.
+ * (Remove, Cutout, Crop, Enhance, Portrait blur) change the base photo.
  */
 class EditorActivity : Desk() {
 
@@ -75,6 +75,7 @@ class EditorActivity : Desk() {
         cacheDir.listFiles()?.forEach { if (it.name.startsWith("hist-") && it != histDir && System.currentTimeMillis() - it.lastModified() > 86_400_000L) it.deleteRecursively() }
         val mem = ActivityManager.MemoryInfo().also { (getSystemService(ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it) }
         history = History(histDir, (mem.totalMem / 14).coerceIn(120_000_000L, 700_000_000L))
+        Ai.best = getSharedPreferences("editor", MODE_PRIVATE).getBoolean("best", true)
         buildUi()
         // After a rotation or a kill, the draft holds more than the photo that was picked.
         val draftExtra = savedInstanceState?.getString("draft") ?: intent.getStringExtra(EXTRA_DRAFT)
@@ -151,7 +152,7 @@ class EditorActivity : Desk() {
         Triple("remove", "Remove", R.drawable.ic_tool_remove), Triple("cutout", "Cutout", R.drawable.ic_tool_cutout),
         Triple("blur", "Blur", R.drawable.ic_tool_blur), Triple("crop", "Crop", R.drawable.ic_tool_crop),
         Triple("text", "Text", R.drawable.ic_tool_text), Triple("move", "Move", R.drawable.ic_tool_move),
-        Triple("enlarge", "Enlarge", R.drawable.ic_tool_enlarge))
+        Triple("enlarge", "Enhance", R.drawable.ic_tool_enlarge))
 
     private fun buildRail() {
         if (rail.childCount == 0) for ((id, label, icon) in tools) {
@@ -732,7 +733,7 @@ class EditorActivity : Desk() {
     private fun removeSelection(sel: Bitmap) {
         val p = IntArray(sel.width * sel.height); sel.getPixels(p, 0, sel.width, 0, 0, sel.width, sel.height)
         for (i in p.indices) p[i] = ((p[i] and 255) shl 24) or 0xFFFFFF
-        fillWith(Bitmap.createBitmap(p, sel.width, sel.height, Bitmap.Config.ARGB_8888), Pack.has(this, Pack.MIGAN))
+        fillWith(Bitmap.createBitmap(p, sel.width, sel.height, Bitmap.Config.ARGB_8888), Pack.has(this, Pack.LAMA))
     }
 
     // ---------- remove ----------
@@ -740,7 +741,7 @@ class EditorActivity : Desk() {
     private var autoRemove = false
 
     private fun showRemovePanel() {
-        val ai = Pack.has(this, Pack.MIGAN)
+        val ai = Pack.has(this, Pack.LAMA)
         panelStart("Remove", "Paint over what should disappear. Two fingers zoom in on small marks.", headBtn("Clear") { view.clearMask() })
         section("Brush"); brushSliders(false)
         if (ai) row(btn("From nearby") { removePainted(false) }, btn("Remove it (AI)", true) { removePainted(true) })
@@ -773,7 +774,8 @@ class EditorActivity : Desk() {
         val general = Pack.has(this, Pack.ISNET); val people = Pack.has(this, Pack.MODNET)
         panelStart("Cutout", null, headBtn("Start over") { view.setCut(null); view.ensureAlphaMask(); view.refresh(); showCutoutPanel() })
         if (general) row(btn("Subject", true) { cutWith("Cutting out") { Ai.cutoutGeneral(this, it) } }, btn("Person") { if (people) cutWith("Cutting out") { Ai.cutoutPeople(this, it) } else needPack() })
-        else note("The one-tap cut arrives with the AI pack, on the home screen. Plain backdrop works without it.")
+        if (general && Ai.bestCutout(this)) engineRow { showCutoutPanel() }
+        if (!general) note("The one-tap cut arrives with the AI pack, on the home screen. Plain backdrop works without it.")
         section("Plain backdrop")
         slide("Reach", 3, 60, cutTolerance, 22, onDone = { v -> cutTolerance = v; cutWith("Finding the backdrop") { Imaging.autoCutMask(it, v) } }) {}
         section("Brush")
@@ -935,22 +937,50 @@ class EditorActivity : Desk() {
         }
     }
 
-    // ---------- enlarge ----------
+    // ---------- enhance: noise and size ----------
+
+    /** One choice for every tool that has two engines; it is remembered. */
+    private fun engineRow(again: () -> Unit) = pickRow(listOf(true to "Best", false to "Quick"), Ai.best) { Ai.best = it; getSharedPreferences("editor", MODE_PRIVATE).edit().putBoolean("best", it).apply(); again() }
+
+    /** The photo before and after cleaning, so the strength can move without running the model again. */
+    private var cleaned: Triple<Bitmap, Bitmap, Bitmap>? = null
+    private var cleanBy = 80
 
     private fun showEnlargePanel() {
         val b = view.image!!
-        if (!Pack.has(this, Pack.REALESR)) { panelStart("Enlarge", "Makes a small photo large with clean detail. This needs the AI pack; download it from the home screen."); return }
-        panelStart("Enlarge", "Now ${b.width} x ${b.height}. The model redraws detail, so faces and small print can change; check them close up.")
+        if (!Pack.has(this, Pack.REALESR)) { panelStart("Enhance", "Takes the noise out of dark photos and makes small ones large. This needs the AI pack; download it from the home screen."); return }
+        panelStart("Enhance", null)
+        if (Pack.allReady(this, Pack.BEST)) engineRow { showEnlargePanel() }
+        section("Noise")
+        val c = cleaned?.takeIf { it.third === b }
+        if (c == null) { cleaned = null; row(btn("Clean the noise", true) { cleanNoise() }) }
+        else slide("Strength", 0, 100, cleanBy, 80, onDone = { v -> cleanBy = v; mixClean(c.first, c.second) }) {}
+        section("Size, now ${b.width} x ${b.height}")
         fun size(f: Int): String { val k = min(1f, Ai.upscaleLimit(f) / max(b.width, b.height).toFloat()); return "${(b.width * k).toInt() * f} x ${(b.height * k).toInt() * f}" }
-        for (f in listOf(2, 4)) {
-            val grows = max(b.width, b.height) < 4096 && min(1f, Ai.upscaleLimit(f) / max(b.width, b.height).toFloat()) * f > 1.05f
-            section("${f}x")
-            if (grows) row(btn("Enlarge to ${size(f)}", f == 2) { enlarge(f) }) else note("This photo is already as large as ${f}x can make it.")
+        val can = listOf(2, 4).filter { f -> max(b.width, b.height) < 4096 && min(1f, Ai.upscaleLimit(f) / max(b.width, b.height).toFloat()) * f > 1.05f }
+        if (can.isEmpty()) note("This photo is already as large as Candor can make it.")
+        else { row(*can.map { f -> btn("${f}x, ${size(f)}") { enlarge(f) } }.toTypedArray()); note("Enlarging redraws detail, so faces and small print can change; check them close up.") }
+    }
+
+    private fun cleanNoise() {
+        val src = view.image!!; pushHistory()
+        runWork("Cleaning", canStop = true, onFail = { history.drop(); refreshHistoryButtons() }) {
+            val out = Ai.clean(this, src) { done, all -> sayProgress("Cleaning, $done of $all"); !stopped }
+            val mixed = out?.let { Imaging.mix(src, it, cleanBy / 100f) }
+            runOnUiThread {
+                if (out == null) { history.drop(); refreshHistoryButtons(); toast("Stopped; the photo is as it was") }
+                else { cleaned = Triple(src, out, mixed!!); view.image = mixed; touched(); showEnlargePanel() }
+            }
         }
     }
 
+    private fun mixClean(from: Bitmap, clean: Bitmap) {
+        val t = cleanBy
+        runWork("Mixing") { val m = Imaging.mix(from, clean, t / 100f); runOnUiThread { view.image = m; cleaned = Triple(from, clean, m); touched(); showEnlargePanel() } }
+    }
+
     private fun enlarge(f: Int) {
-        val src = view.image!!; pushHistory()
+        val src = view.image!!; pushHistory(); cleaned = null
         runWork("Enlarging", canStop = true, onFail = { history.drop(); refreshHistoryButtons() }) {
             val out = Ai.upscale(this, src, f) { done, all -> sayProgress("Enlarging, $done of $all"); !stopped }
             runOnUiThread {

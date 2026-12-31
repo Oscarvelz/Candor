@@ -1,6 +1,5 @@
 package com.oscarvelz.candor
 
-import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -31,15 +30,17 @@ import kotlin.math.sqrt
  * blocking and must be called off the UI thread.
  *
  * Model contracts, read from the files themselves before wiring:
- *  isnet   input "input" float [1,3,1024,1024] -> "output" alpha
- *  modnet  input "input" float, sides multiple of 32 -> "output" alpha
- *  migan   "image" uint8 [1,3,H,W] + "mask" uint8 (0 = erase, 255 = keep)
- *          -> "result" uint8, composited by the pipeline itself
- *  slimsam encoder "pixel_values" [1,3,1024,1024] -> embeddings pair;
- *          decoder points/labels/embeddings -> 3 masks at 256 + scores
- *  realesr "input" float 0..1 -> 4x output
- *  depth   "pixel_values" float -> "predicted_depth" (larger = closer)
- *  yunet   "input" float BGR 0..255 at 640x640 -> per-stride detections
+ *  isnet     "input" [1,3,1024,1024] -> "output" alpha
+ *  birefnet_lite [1,3,1024,1024], ImageNet normalised -> logits, same size
+ *  modnet    "input", sides multiple of 32 -> "output" alpha
+ *  lama      "image" 0..1 [1,3,512,512] + "mask" (1 = fill) -> picture 0..1
+ *  sam21s    encoder "image" [1,3,1024,1024], the whole photo stretched to the
+ *            square -> three feature maps; decoder: maps, points, labels and
+ *            the previous answer -> 3 masks at 256 + scores
+ *  realesr, realplksr  0..1 -> 4x output (realplksr only takes 192 px tiles)
+ *  nafnet    0..1 [1,3,512,512] -> the same, clean; scunet at 256
+ *  depth     [1,3,518,518] -> larger = closer
+ *  yunet     "input" BGR 0..255 at 640x640 -> per-stride detections
  */
 object Ai {
 
@@ -49,7 +50,7 @@ object Ai {
     private fun ort(): OrtEnvironment =
         env ?: OrtEnvironment.getEnvironment().also { env = it }
 
-    fun clearSessions() = synchronized(gate) { drop { true }; samSrc = null; samEmb = null; samPos = null; depthOf = null }
+    fun clearSessions() = synchronized(gate) { drop { true }; samSrc = null; samWhole = null; samNear = null; samAsk = null; depthOf = null }
 
     /**
      * One job at a time, holding only the models it names. Every model used
@@ -85,12 +86,6 @@ object Ai {
         return OnnxTensor.createTensor(ort(), buf, shape)
     }
 
-    private fun lTensor(data: LongArray, shape: LongArray): OnnxTensor {
-        val buf = ByteBuffer.allocateDirect(data.size * 8).order(ByteOrder.nativeOrder()).asLongBuffer()
-        buf.put(data); buf.rewind()
-        return OnnxTensor.createTensor(ort(), buf, shape)
-    }
-
     private fun pixels(b: Bitmap): IntArray {
         val px = IntArray(b.width * b.height)
         b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
@@ -110,8 +105,37 @@ object Ai {
 
     // ---------- cutout ----------
 
-    /** IS-Net: general background removal. Returns a full-size mask, white = keep. */
-    fun cutoutGeneral(ctx: Context, src: Bitmap): Bitmap = job(Pack.ISNET) { cutoutGeneralNow(ctx, src) }
+    /** The user's choice for tools with two engines: true asks for the strongest one, which is slower. */
+    var best: Boolean = true
+
+    /** The strongest cutout needs about 2.2 GB while it runs; phones with less memory keep the quick one. */
+    fun bestCutout(ctx: Context): Boolean = Pack.has(ctx, Pack.BIREF) && android.app.ActivityManager.MemoryInfo().let { m ->
+        (ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(m); m.totalMem > 5_400_000_000L }
+
+    /** General background removal. Returns a full-size mask, white = keep. */
+    fun cutoutGeneral(ctx: Context, src: Bitmap, strongest: Boolean = best): Bitmap =
+        if (strongest && bestCutout(ctx)) job(Pack.BIREF) { cutoutBestNow(ctx, src).also { drop { it == Pack.BIREF } } } else job(Pack.ISNET) { cutoutGeneralNow(ctx, src) }
+
+    private val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
+    private val STD = floatArrayOf(0.229f, 0.224f, 0.225f)
+
+    /** The photo stretched to [w] x [h], colour planes one after another, normalised the ImageNet way. */
+    private fun square(src: Bitmap, w: Int, h: Int): FloatArray {
+        val px = pixels(Bitmap.createScaledBitmap(Mips.forScale(src, max(w, h) / max(src.width, src.height).toFloat()), w, h, true))
+        val n = w * h; val d = FloatArray(3 * n)
+        for (i in px.indices) for (c in 0..2) d[c * n + i] = (((px[i] ushr (16 - 8 * c)) and 255) / 255f - MEAN[c]) / STD[c]
+        return d
+    }
+
+    private fun first(res: OrtSession.Result, at: Int = 0): FloatArray { val b = (res.get(at) as OnnxTensor).floatBuffer; return FloatArray(b.remaining()).also { b.get(it) } }
+
+    private fun cutoutBestNow(ctx: Context, src: Bitmap): Bitmap {
+        val s = 1024; val data = square(src, s, s)
+        val sess = session(ctx, Pack.BIREF)
+        val out = fTensor(data, longArrayOf(1, 3, s.toLong(), s.toLong())).use { t -> sess.run(mapOf(sess.inputNames.first() to t)).use { first(it) } }
+        for (i in out.indices) out[i] = 1f / (1f + exp(-out[i]))
+        return refined(src, out, s, s)
+    }
 
     private fun cutoutGeneralNow(ctx: Context, src: Bitmap): Bitmap {
         val size = 1024
@@ -169,14 +193,23 @@ object Ai {
      * The model's small mask, enlarged and re-drawn along the photo's own
      * edges. At most 2048 px: that is the size every mask in the app uses.
      */
-    private fun refined(src: Bitmap, m: FloatArray, mw: Int, mh: Int): Bitmap {
+    private fun refined(src: Bitmap, m: FloatArray, mw: Int, mh: Int, area: Rect? = null): Bitmap {
         val k = min(1f, 2048f / max(src.width, src.height))
         val w = max(1, (src.width * k).toInt()); val h = max(1, (src.height * k).toInt())
         val s = if (k < 1f) Bitmap.createScaledBitmap(Mips.forScale(src, k), w, h, true) else src
         val px = pixels(s)
-        val up = enlarge(m, mw, mh, w, h)
-        return grayBitmap(Matte.refine(px, w, h, up), w, h)
+        if (area == null) return grayBitmap(Matte.refine(px, w, h, enlarge(m, mw, mh, w, h)), w, h)
+        // Only the part that was looked at; everything around it is not selected.
+        val x0 = (area.left * k).toInt(); val y0 = (area.top * k).toInt(); val aw = max(2, min(w - x0, Math.ceil(area.width() * k.toDouble()).toInt())); val ah = max(2, min(h - y0, Math.ceil(area.height() * k.toDouble()).toInt()))
+        val cut = IntArray(aw * ah) { px[(y0 + it / aw) * w + x0 + it % aw] }
+        val fine = Matte.refine(cut, aw, ah, enlarge(m, mw, mh, aw, ah)); val out = FloatArray(w * h)
+        for (y in 0 until ah) System.arraycopy(fine, y * aw, out, (y0 + y) * w + x0, aw)
+        return grayBitmap(out, w, h)
     }
+
+    /** Colour planes in 0..1 back to pixels. */
+    private fun rgb(v: FloatArray, n: Int): IntArray { fun q(x: Float) = (x * 255f + 0.5f).toInt().coerceIn(0, 255)
+        return IntArray(n) { (255 shl 24) or (q(v[it]) shl 16) or (q(v[n + it]) shl 8) or q(v[2 * n + it]) } }
 
     private fun enlarge(m: FloatArray, mw: Int, mh: Int, w: Int, h: Int): FloatArray {
         val o = FloatArray(w * h)
@@ -185,17 +218,17 @@ object Ai {
         return o
     }
 
-    // ---------- remove (MI-GAN) ----------
+    // ---------- remove (LaMa) ----------
 
     /**
-     * Fill the painted region with MI-GAN. The model sees a square around
+     * Fill the painted region with LaMa. The model sees a square around
      * the paint at 512 px. Until 1.4.0 that whole square was pasted back, so
      * a wide patch of the photo around the mark lost its sharpness, and the
      * edge of the object could stay behind. Now the hole grows a little
      * before the model sees it, and only the hole itself is replaced.
      * maskBmp: white strokes on transparent, any size with the photo's shape.
      */
-    fun inpaintAi(ctx: Context, src: Bitmap, maskBmp: Bitmap): Bitmap = job(Pack.MIGAN) { inpaintAiNow(ctx, src, maskBmp) }
+    fun inpaintAi(ctx: Context, src: Bitmap, maskBmp: Bitmap): Bitmap = job(Pack.LAMA) { inpaintAiNow(ctx, src, maskBmp) }
 
     private fun inpaintAiNow(ctx: Context, src: Bitmap, maskBmp: Bitmap): Bitmap {
         val box = Imaging.paintBounds(src, maskBmp) ?: return src
@@ -212,66 +245,36 @@ object Ai {
         val m = Imaging.maskIn(src, maskBmp, r, work, work)
         val d = Matte.distance(BooleanArray(n) { m[it] > 0.35f }, work, work)
         val hole = BooleanArray(n) { d[it] <= 5f }
-        val imgBuf = ByteBuffer.allocateDirect(3 * n).order(ByteOrder.nativeOrder())
-        for (sft in intArrayOf(16, 8, 0)) for (c in cpx) imgBuf.put((c ushr sft).toByte())
-        imgBuf.rewind()
-        val maskBuf = ByteBuffer.allocateDirect(n).order(ByteOrder.nativeOrder())
-        for (v in hole) maskBuf.put(if (v) 0 else 255.toByte())
-        maskBuf.rewind()
-        val sess = session(ctx, Pack.MIGAN)
-        // Named as unsigned bytes: left to itself the binding says signed, and the model refuses the run.
-        val imgT = OnnxTensor.createTensor(ort(), imgBuf, longArrayOf(1, 3, work.toLong(), work.toLong()), OnnxJavaType.UINT8)
-        val maskT = OnnxTensor.createTensor(ort(), maskBuf, longArrayOf(1, 1, work.toLong(), work.toLong()), OnnxJavaType.UINT8)
-        val filled = imgT.use { maskT.use {
-            sess.run(mapOf("image" to imgT, "mask" to maskT)).use { res ->
-                val buf = (res.get("result").get() as OnnxTensor).byteBuffer
-                val c = ByteArray(3 * n); buf.get(c)
-                IntArray(n) { (255 shl 24) or ((c[it].toInt() and 255) shl 16) or ((c[n + it].toInt() and 255) shl 8) or (c[2 * n + it].toInt() and 255) }
-            }
-        } }
+        val img = FloatArray(3 * n) { ((cpx[it % n] ushr (16 - 8 * (it / n))) and 255) / 255f }
+        val sess = session(ctx, Pack.LAMA)
+        val filled = fTensor(img, longArrayOf(1, 3, work.toLong(), work.toLong())).use { i ->
+            fTensor(FloatArray(n) { if (hole[it]) 1f else 0f }, longArrayOf(1, 1, work.toLong(), work.toLong())).use { k ->
+                sess.run(mapOf("image" to i, "mask" to k)).use { rgb(first(it), n) } } }
         val soft = FloatArray(n) { if (d[it] <= 4f) 1f else 0f }
         return Imaging.patch(src, r, Bitmap.createBitmap(filled, work, work, Bitmap.Config.ARGB_8888), soft, work, work)
     }
 
-    // ---------- tap to select (SlimSAM) ----------
+    // ---------- tap to select (SAM 2.1) ----------
+
+    /** What the model saw of one part of the photo. */
+    private class Look(val area: Rect, val maps: List<Pair<FloatArray, LongArray>>)
 
     private var samSrc: Bitmap? = null
-    private var samEmb: FloatArray? = null
-    private var samPos: FloatArray? = null
-    private var samScale = 1f
-    private var samNW = 0
-    private var samNH = 0
+    private var samWhole: Look? = null
+    /** A second, closer look at a small thing, so its edge gets the model's full sharpness too. */
+    private var samNear: Look? = null
+    /** The taps already answered and the model's own answer to them, which the next tap refines. */
+    private var samAsk: Triple<List<Pair<PointF, Boolean>>, Int, FloatArray>? = null
 
-    private fun samEmbeddings(ctx: Context, src: Bitmap) {
-        if (samSrc === src && samEmb != null) return
-        val scale = 1024f / max(src.width, src.height)
-        val nw = (src.width * scale).roundToInt().coerceAtLeast(1)
-        val nh = (src.height * scale).roundToInt().coerceAtLeast(1)
-        val small = Bitmap.createScaledBitmap(src, nw, nh, true)
-        val px = pixels(small)
-        val plane = 1024 * 1024
-        val data = FloatArray(3 * plane)
-        val mean = floatArrayOf(123.675f, 116.28f, 103.53f)
-        val std = floatArrayOf(58.395f, 57.12f, 57.375f)
-        for (y in 0 until nh) for (x in 0 until nw) {
-            val c = px[y * nw + x]; val i = y * 1024 + x
-            data[i] = (Color.red(c) - mean[0]) / std[0]
-            data[plane + i] = (Color.green(c) - mean[1]) / std[1]
-            data[2 * plane + i] = (Color.blue(c) - mean[2]) / std[2]
-        }
+    private fun look(ctx: Context, src: Bitmap, r: Rect): Look {
+        val part = if (r.width() == src.width && r.height() == src.height) src else Bitmap.createBitmap(src, r.left, r.top, r.width(), r.height())
+        val data = square(part, 1024, 1024)
         val sess = session(ctx, Pack.SAM_ENC)
-        val inputName = sess.inputNames.iterator().next()
-        fTensor(data, longArrayOf(1, 3, 1024, 1024)).use { tensor ->
-            sess.run(mapOf(inputName to tensor)).use { res ->
-                val embT = res.get("image_embeddings").get() as OnnxTensor
-                val posT = res.get("image_positional_embeddings").get() as OnnxTensor
-                samEmb = FloatArray(embT.floatBuffer.remaining()).also { embT.floatBuffer.get(it) }
-                samPos = FloatArray(posT.floatBuffer.remaining()).also { posT.floatBuffer.get(it) }
-            }
-        }
-        // The heavy half is needed once per photo; the taps only use the light one.
-        drop { it == Pack.SAM_ENC }
-        samSrc = src; samScale = scale; samNW = nw; samNH = nh
+        return Look(r, fTensor(data, longArrayOf(1, 3, 1024, 1024)).use { t -> sess.run(mapOf("image" to t)).use { res ->
+            listOf("high_res_feats_0", "high_res_feats_1", "image_embed").map { k -> val o = res.get(k).get() as OnnxTensor; val b = o.floatBuffer
+                FloatArray(b.remaining()).also { b.get(it) } to o.info.shape } } })
+        // The heavy half is needed once per look; the taps only use the light one.
+            .also { drop { it == Pack.SAM_ENC } }
     }
 
     /**
@@ -284,43 +287,112 @@ object Ai {
     fun selectTaps(ctx: Context, src: Bitmap, taps: List<Pair<PointF, Boolean>>, reach: Int = 0): Bitmap = job(Pack.SAM_DEC) { selectTapsNow(ctx, src, taps, reach) }
 
     private fun selectTapsNow(ctx: Context, src: Bitmap, taps: List<Pair<PointF, Boolean>>, reach: Int): Bitmap {
-        samEmbeddings(ctx, src)
-        val embShape = longArrayOf(1, 256, 64, 64)
-        val n = taps.size
-        val pts = FloatArray(n * 2) { taps[it / 2].first.let { p -> if (it % 2 == 0) p.x else p.y } * samScale }
-        val embT = fTensor(samEmb!!, embShape)
-        val posT = fTensor(samPos!!, embShape)
-        val ptsT = fTensor(pts, longArrayOf(1, 1, n.toLong(), 2))
-        val labT = lTensor(LongArray(n) { if (taps[it].second) 1L else 0L }, longArrayOf(1, 1, n.toLong()))
-        val sess = session(ctx, Pack.SAM_DEC)
-        val cw = (samNW * 256 / 1024).coerceIn(1, 256); val ch = (samNH * 256 / 1024).coerceIn(1, 256)
-        val logits = embT.use { posT.use { ptsT.use { labT.use {
-            sess.run(mapOf(
-                "image_embeddings" to embT, "image_positional_embeddings" to posT,
-                "input_points" to ptsT, "input_labels" to labT
-            )).use { res ->
-                val iou = (res.get("iou_scores").get() as OnnxTensor).floatBuffer
-                val scores = FloatArray(iou.remaining()).also { iou.get(it) }
-                val masks = (res.get("pred_masks").get() as OnnxTensor).floatBuffer
-                val all = Array(scores.size) { k -> masks.position(k * 256 * 256); FloatArray(256 * 256).also { masks.get(it) } }
-                val area = IntArray(all.size) { k -> var a = 0; for (y in 0 until ch) for (x in 0 until cw) if (all[k][y * 256 + x] > 0f) a++; a }
-                val bySize = all.indices.sortedBy { area[it] }
-                val top = scores.max()
-                all[when {
-                    reach > 0 -> bySize[min(reach, bySize.size) - 1]
-                    // A first tap means the thing, not a detail of it, unless the larger answer is clearly worse.
-                    n == 1 -> bySize.last { scores[it] >= top - 0.12f }
-                    else -> all.indices.first { scores[it] == top }
-                }]
-            }
-        } } } }
-        // The answer used to be cut to yes or no at 256 px, which left stairs.
-        // Its confidence is kept while it is enlarged, then the edge follows the photo.
-        val m = FloatArray(cw * ch) { val v = logits[(it / cw) * 256 + it % cw]; 1f / (1f + exp(-v.coerceIn(-20f, 20f) * 1.6f)) }
-        return refined(src, m, cw, ch)
+        val W = src.width; val H = src.height
+        if (samSrc !== src || samWhole == null) { samNear = null; samAsk = null; samWhole = look(ctx, src, Rect(0, 0, W, H)); samSrc = src }
+        val whole = samWhole!!
+        // Each tap refines the answer before it. Going back a tap starts over from the first.
+        val had = samAsk?.takeIf { it.second == reach && it.first.size < taps.size && taps.subList(0, it.first.size) == it.first }
+        var a = had?.third
+        for (n in (had?.first?.size ?: 0) + 1..taps.size) a = answer(ctx, whole, taps.subList(0, n), reach, a, false)
+        val far = a!!
+        samAsk = Triple(taps.toList(), reach, far)
+        return closer(ctx, src, taps, far) ?: refined(src, sure(far), 256, 256)
     }
 
-    // ---------- upscale (Real-ESRGAN) ----------
+    /** The model's leaning as a soft yes or no. Cut hard at 256 px, as it once was, it left stairs. */
+    private fun sure(v: FloatArray) = FloatArray(v.size) { 1f / (1f + exp(-v[it].coerceIn(-20f, 20f) * 1.6f)) }
+
+    /** For a thing that fills less than half the photo: ask again looking only at its surroundings. */
+    private fun closer(ctx: Context, src: Bitmap, taps: List<Pair<PointF, Boolean>>, far: FloatArray): Bitmap? {
+        val W = src.width; val H = src.height; val q = 256
+        var x0 = q; var x1 = -1; var y0 = q; var y1 = -1
+        for (y in 0 until q) for (x in 0 until q) if (far[y * q + x] > 0f) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y }
+        if (x1 < 0) return null
+        val box = Rect(x0 * W / q, y0 * H / q, (x1 + 1) * W / q, (y1 + 1) * H / q)
+        if (max(box.width() / W.toFloat(), box.height() / H.toFloat()) > 0.5f || max(W, H) < 640) return null
+        val now = samNear?.takeIf { it.area.contains(box) && it.area.width() < box.width() * 2.4f && it.area.height() < box.height() * 2.4f }
+            ?: run { val mx = box.width() * 15 / 100 + 12; val my = box.height() * 15 / 100 + 12
+                look(ctx, src, Rect(max(0, box.left - mx), max(0, box.top - my), min(W, box.right + mx), min(H, box.bottom + my))) }.also { samNear = it }
+        val r = now.area
+        val inside = taps.filter { it.first.x >= r.left && it.first.x < r.right && it.first.y >= r.top && it.first.y < r.bottom }
+        if (inside.none { it.second }) return null
+        // The first answer, cut to this area, tells the second look what was meant.
+        val prior = FloatArray(q * q); val sm = Planes.Sampler(q, q)
+        for (y in 0 until q) { sm.row((r.top + (y + 0.5f) * r.height() / q) / H); for (x in 0 until q) { sm.col((r.left + (x + 0.5f) * r.width() / q) / W); prior[y * q + x] = sm.at(far) } }
+        val near = answer(ctx, now, inside, 0, prior, true)
+        var both = 0; var any = 0
+        for (i in near.indices) { val u = near[i] > 0f; val v = prior[i] > 0f; if (u && v) both++; if (u || v) any++ }
+        if (any == 0 || both < any * 0.6f) return null
+        return refined(src, sure(near), q, q, r)
+    }
+
+    /** [same] asks for the answer closest to [before] instead of the best scored. */
+    private fun answer(ctx: Context, look: Look, taps: List<Pair<PointF, Boolean>>, reach: Int, before: FloatArray?, same: Boolean): FloatArray {
+        val n = taps.size; val sess = session(ctx, Pack.SAM_DEC); val open = ArrayList<OnnxTensor>(); val r = look.area
+        fun t(d: FloatArray, vararg s: Long) = fTensor(d, s).also { open.add(it) }
+        try {
+            val maps = look.maps.map { t(it.first, *it.second) }
+            return sess.run(mapOf(
+                "high_res_feats_0" to maps[0], "high_res_feats_1" to maps[1], "image_embed" to maps[2],
+                "point_coords" to t(FloatArray(n * 2) { val p = taps[it / 2].first; if (it % 2 == 0) (p.x - r.left) * 1024f / r.width() else (p.y - r.top) * 1024f / r.height() }, 1, n.toLong(), 2),
+                "point_labels" to t(FloatArray(n) { if (taps[it].second) 1f else 0f }, 1, n.toLong()),
+                "mask_input" to t(before ?: FloatArray(256 * 256), 1, 1, 256, 256),
+                "has_mask_input" to t(floatArrayOf(if (before == null) 0f else 1f), 1)
+            )).use { res ->
+                val scores = (res.get("iou_predictions").get() as OnnxTensor).floatBuffer.let { b -> FloatArray(b.remaining()).also { b.get(it) } }
+                val masks = (res.get("masks").get() as OnnxTensor).floatBuffer
+                val all = Array(scores.size) { k -> masks.position(k * 256 * 256); FloatArray(256 * 256).also { masks.get(it) } }
+                if (same) return all.maxByOrNull { m -> var u = 0; var v = 1; for (i in m.indices) { val a = m[i] > 0f; val b = before!![i] > 0f; if (a && b) u++; if (a || b) v++ }; u / v.toFloat() }!!
+                val bySize = all.indices.sortedBy { k -> all[k].count { it > 0f } }
+                val top = scores.max()
+                all[when {
+                    n > 1 -> all.indices.first { scores[it] == top }
+                    reach > 0 -> bySize[min(reach, bySize.size) - 1]
+                    // A first tap means the thing, not a detail of it, unless the larger answer is clearly worse.
+                    else -> bySize.last { scores[it] >= top - 0.12f }
+                }]
+            }
+        } finally { open.forEach { it.close() } }
+    }
+
+    // ---------- noise ----------
+
+    /**
+     * The photo without its noise, worked in tiles that overlap. SCUNet for
+     * the best result, NAFNet for about six times the speed. Null if stopped.
+     */
+    fun clean(ctx: Context, src: Bitmap, strongest: Boolean = best, onTile: (Int, Int) -> Boolean = { _, _ -> true }): Bitmap? {
+        val name = if (strongest && Pack.has(ctx, Pack.SCUNET)) Pack.SCUNET else Pack.NAFNET
+        return job(name) { cleanNow(ctx, src, name, if (name == Pack.SCUNET) 256 else 512, onTile).also { drop { it == name } } }
+    }
+
+    private fun cleanNow(ctx: Context, src: Bitmap, name: String, tile: Int, onTile: (Int, Int) -> Boolean): Bitmap? {
+        val w = src.width; val h = src.height; val edge = 16; val step = tile - 2 * edge; val n = tile * tile
+        val sess = session(ctx, name); val key = sess.inputNames.first()
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val all = ((w + step - 1) / step) * ((h + step - 1) / step); var done = 0
+        fun back(v: Int, size: Int): Int { if (size == 1) return 0; val m = Math.floorMod(v, 2 * size - 2); return if (m < size) m else 2 * size - 2 - m }
+        val strip = IntArray(w * tile)
+        for (y0 in 0 until h step step) {
+            // One band of the photo, mirrored past its borders so the edge is as clean as the middle.
+            for (r in 0 until tile) src.getPixels(strip, r * w, w, 0, back(y0 - edge + r, h), w, 1)
+            for (x0 in 0 until w step step) {
+                val cols = IntArray(tile) { back(x0 - edge + it, w) }
+                val a = FloatArray(3 * n)
+                for (y in 0 until tile) for (x in 0 until tile) { val c = strip[y * w + cols[x]]; val i = y * tile + x
+                    a[i] = ((c shr 16) and 255) / 255f; a[n + i] = ((c shr 8) and 255) / 255f; a[2 * n + i] = (c and 255) / 255f }
+                val px = fTensor(a, longArrayOf(1, 3, tile.toLong(), tile.toLong())).use { t -> sess.run(mapOf(key to t)).use { rgb(first(it), n) } }
+                val tw = min(step, w - x0); val th = min(step, h - y0)
+                for (y in 0 until th) for (x in 0 until tw) { val i = (y + edge) * tile + x + edge
+                    px[i] = (px[i] and 0xFFFFFF) or (strip[(y + edge) * w + x0 + x] and 0xFF000000.toInt()) }
+                out.setPixels(px, edge * tile + edge, tile, x0, y0, tw, th)
+                if (!onTile(++done, all)) return null
+            }
+        }
+        return out
+    }
+
+    // ---------- enlarge (RealPLKSR, Real-ESRGAN) ----------
 
     /** Longest side the enlarger takes at each factor: the result never passes 4096 px. */
     fun upscaleLimit(factor: Int): Int = 4096 / factor
@@ -330,9 +402,12 @@ object Ai {
      * tile is brought down again, which also hides its small mistakes.
      * [onTile] hears (done, all) and returns false to stop.
      */
-    fun upscale(ctx: Context, src: Bitmap, factor: Int = 4, onTile: (Int, Int) -> Boolean = { _, _ -> true }): Bitmap? = job(Pack.REALESR) { upscaleNow(ctx, src, factor, onTile) }
+    fun upscale(ctx: Context, src: Bitmap, factor: Int = 4, strongest: Boolean = best, onTile: (Int, Int) -> Boolean = { _, _ -> true }): Bitmap? {
+        val name = if (strongest && Pack.has(ctx, Pack.PLKSR)) Pack.PLKSR else Pack.REALESR
+        return job(name) { upscaleNow(ctx, src, factor, name, onTile) }
+    }
 
-    private fun upscaleNow(ctx: Context, src: Bitmap, factor: Int, onTile: (Int, Int) -> Boolean): Bitmap? {
+    private fun upscaleNow(ctx: Context, src: Bitmap, factor: Int, name: String, onTile: (Int, Int) -> Boolean): Bitmap? {
         val lim = upscaleLimit(factor)
         val work = if (max(src.width, src.height) > lim) Mips.fit(src, lim) else src
         val w = work.width; val h = work.height
@@ -340,7 +415,7 @@ object Ai {
         val out = Bitmap.createBitmap(w * f, h * f, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-        val sess = session(ctx, Pack.REALESR)
+        val sess = session(ctx, name)
         val inputName = sess.inputNames.iterator().next()
         val tile = 192; val overlap = 32; val step = tile - overlap
         fun count(n: Int) = if (n <= tile) 1 else (n - tile + step - 1) / step + 1
@@ -352,25 +427,16 @@ object Ai {
                 val tw = min(tile, w - x0); val th = min(tile, h - y0)
                 val tileBmp = Bitmap.createBitmap(work, x0, y0, tw, th)
                 val px = pixels(tileBmp)
-                val n = tw * th
+                // Tiles are always whole; a photo smaller than one is mirrored to fill it.
+                val n = tile * tile
+                fun back(v: Int, size: Int): Int { if (size == 1) return 0; val m = v % (2 * size - 2); return if (m < size) m else 2 * size - 2 - m }
                 val data = FloatArray(3 * n)
-                for (i in px.indices) {
-                    data[i] = Color.red(px[i]) / 255f
-                    data[n + i] = Color.green(px[i]) / 255f
-                    data[2 * n + i] = Color.blue(px[i]) / 255f
-                }
-                val tileOut = fTensor(data, longArrayOf(1, 3, th.toLong(), tw.toLong())).use { tensor ->
+                for (y in 0 until tile) { val ry = back(y, th) * tw; for (x in 0 until tile) { val c = px[ry + back(x, tw)]; val i = y * tile + x
+                    data[i] = ((c shr 16) and 255) / 255f; data[n + i] = ((c shr 8) and 255) / 255f; data[2 * n + i] = (c and 255) / 255f } }
+                val tileOut = fTensor(data, longArrayOf(1, 3, tile.toLong(), tile.toLong())).use { tensor ->
                     sess.run(mapOf(inputName to tensor)).use { res ->
-                        val buf = (res.get("output").get() as OnnxTensor).floatBuffer
-                        val arr = FloatArray(buf.remaining()).also { buf.get(it) }
-                        val ow = tw * 4; val oh = th * 4; val on = ow * oh
-                        val opx = IntArray(on)
-                        for (i in 0 until on) {
-                            opx[i] = Color.rgb(
-                                (arr[i] * 255).toInt().coerceIn(0, 255),
-                                (arr[on + i] * 255).toInt().coerceIn(0, 255),
-                                (arr[2 * on + i] * 255).toInt().coerceIn(0, 255))
-                        }
+                        val ow = tile * 4; val oh = tile * 4
+                        val opx = rgb(first(res), ow * oh)
                         val bmp = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
                         bmp.setPixels(opx, 0, ow, 0, 0, ow, oh)
                         bmp
@@ -390,7 +456,7 @@ object Ai {
             if (y0 + thOf(h, y0, tile) >= h) break
             y0 += step
         }
-        // Real-ESRGAN works on RGB only. A cutout's transparency used to
+        // The model works on RGB only. A cutout's transparency used to
         // come back fully opaque (the cut-away ground turned solid); the
         // alpha channel is now carried over, enlarged with filtering.
         if (Imaging.hasTransparency(work)) {
@@ -491,22 +557,10 @@ object Ai {
 
     private fun depthNow(ctx: Context, src: Bitmap): Depth {
         depthOf?.let { if (it.src === src) return it }
-        val size = 518
-        val px = pixels(Bitmap.createScaledBitmap(Mips.forScale(src, size / max(src.width, src.height).toFloat()), size, size, true))
-        val n = size * size
-        val data = FloatArray(3 * n)
-        val mean = floatArrayOf(0.485f, 0.456f, 0.406f)
-        val std = floatArrayOf(0.229f, 0.224f, 0.225f)
-        for (i in px.indices) for (c in 0..2) data[c * n + i] = (((px[i] ushr (16 - 8 * c)) and 255) / 255f - mean[c]) / std[c]
+        val size = 518; val dw = size; val dh = size
+        val data = square(src, size, size)
         val sess = session(ctx, Pack.DEPTH)
-        var dw = size; var dh = size
-        val raw = fTensor(data, longArrayOf(1, 3, size.toLong(), size.toLong())).use { tensor ->
-            sess.run(mapOf("pixel_values" to tensor)).use { res ->
-                val t = res.get("predicted_depth").get() as OnnxTensor
-                val sh = t.info.shape; dh = sh[sh.size - 2].toInt(); dw = sh[sh.size - 1].toInt()
-                FloatArray(t.floatBuffer.remaining()).also { t.floatBuffer.get(it) }
-            }
-        }
+        val raw = fTensor(data, longArrayOf(1, 3, size.toLong(), size.toLong())).use { t -> sess.run(mapOf(sess.inputNames.first() to t)).use { first(it) } }
         val s = raw.copyOf().also { it.sort() }
         val lo = s[(s.size * 0.02f).toInt()]; val hi = s[(s.size * 0.98f).toInt()]
         for (i in raw.indices) raw[i] = ((raw[i] - lo) / max(hi - lo, 1e-6f)).coerceIn(0f, 1f)

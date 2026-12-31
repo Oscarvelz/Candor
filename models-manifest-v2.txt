@@ -1,0 +1,98 @@
+Candor AI models, version 2 (release tag: models-v2)
+The app downloads these files when asked, and checks each SHA-256 before use.
+Photos never leave the phone; only models come in.
+
+Every file here may be used and shared, commercially too, under the licence next to it.
+
+Changes made for phones: weights stored in half precision; the large steps of BiRefNet
+rewritten to work one piece at a time (same answer, about a third of the memory);
+NAFNet set to 512 px tiles. No model was retrained.
+
+sam21s_encoder.onnx
+  for:      Select, reads the photo
+  model:    SAM 2.1 Hiera Small, Meta
+  licence:  Apache-2.0
+  source:   github.com/facebookresearch/sam2 (sam2.1_hiera_small.pt)
+  bytes:    69425710
+  sha256:   aa36302af8072cea910a52008b7840a37eb38e9c3cda58e66c5acd2ff39c6fd1
+
+sam21s_decoder.onnx
+  for:      Select, answers the taps
+  model:    SAM 2.1 Hiera Small, Meta
+  licence:  Apache-2.0
+  source:   the same
+  bytes:    8399812
+  sha256:   2eb04c83ecb76473c92a207d250ab6c9c1d7cb7b58516b1b9795b9dacb2085a9
+
+lama.onnx
+  for:      Remove
+  model:    LaMa big, Samsung AI (Suvorov et al.)
+  licence:  Apache-2.0
+  source:   github.com/advimman/lama (big-lama), through github.com/Sanster/models
+  bytes:    105948385
+  sha256:   6ca879a760b5311de550d5967ea34b20fc45fc60db1499409d205a35f197b300
+
+depth_v2s.onnx
+  for:      Portrait blur
+  model:    Depth Anything V2 Small (Yang et al.)
+  licence:  Apache-2.0
+  source:   github.com/fabio-sim/Depth-Anything-ONNX
+  bytes:    49782518
+  sha256:   eb93ea702058e5d0f2ac042f685d83dc8fc486bc80b1c5169f1a650d74c4039d
+
+nafnet.onnx
+  for:      Noise, quick
+  model:    NAFNet SIDD width 32, Megvii Research
+  licence:  MIT
+  source:   github.com/megvii-research/NAFNet, through github.com/darktable-org/darktable-ai
+  bytes:    59274042
+  sha256:   b8c1df72435d85bfa1cd4ae72ee33e47959e5626bce5f98ebf6653c51eb53ccc
+
+birefnet_lite.onnx
+  for:      Cutout, best
+  model:    BiRefNet lite, general use (Peng Zheng et al.)
+  licence:  MIT
+  source:   github.com/ZhengPeng7/BiRefNet, through github.com/danielgatis/rembg
+  bytes:    93369028
+  sha256:   9fdf0ff488c443c2f6cbc025f8c2ee128fb93915485da487031ee1434e3513be
+
+scunet.onnx
+  for:      Noise, best
+  model:    SCUNet color real, PSNR (Kai Zhang et al.)
+  licence:  Apache-2.0
+  source:   github.com/cszn/SCUNet, through github.com/cszn/KAIR
+  bytes:    59635659
+  sha256:   91d91e14a611e03663e87419eff82da4d60fd76c414defbf3a1031ae09fa7318
+
+realplksr.onnx
+  for:      Enlarge, best
+  model:    4xNomosWebPhoto_RealPLKSR by Philip Hofmann
+  licence:  CC BY 4.0
+  source:   github.com/Phhofm/models
+  bytes:    15111182
+  sha256:   4084fe7ee43994086f9b3a48af874c0b55f536c0d36565df8b1b5bcd14879c5f
+
+Still read from the models-v1 release:
+
+isnet.onnx
+  for:      Cutout, quick
+  model:    IS-Net general use
+  licence:  Apache-2.0
+
+modnet.onnx
+  for:      Cutout, people
+  model:    MODNet (Zhanghan Ke et al.)
+  licence:  Apache-2.0
+
+realesr.onnx
+  for:      Enlarge, quick
+  model:    Real-ESRGAN general x4v3 (Xintao Wang et al.)
+  licence:  BSD-3-Clause
+
+yunet.onnx
+  for:      Faces
+  model:    YuNet, OpenCV Zoo (Wei Wu et al.)
+  licence:  MIT
+
+No longer used: migan.onnx (its authors allow research and evaluation only; an earlier
+list called it MIT by mistake), slimsam_encoder.onnx, slimsam_decoder.onnx, depth.onnx.

@@ -106,7 +106,7 @@ class MainActivity : ComponentActivity() {
             Job("Cutout", "Take the background away", "cutout", R.drawable.ic_tool_cutout),
             Job("Select", "Touch what you mean", "tap", R.drawable.ic_tool_tap),
             Job("Portrait blur", "Background melts away", "blur", R.drawable.ic_tool_blur),
-            Job("Enlarge", "Two or four times the size", "enlarge", R.drawable.ic_tool_enlarge)
+            Job("Enhance", "Less noise, more size", "enlarge", R.drawable.ic_tool_enlarge)
         )
         // A true two-column grid: the gap belongs to the left cell only,
         // so every row lines up whatever the job order is.
@@ -180,6 +180,7 @@ class MainActivity : ComponentActivity() {
         packBox.removeAllViews()
         val ready = Pack.readyCount(this)
         val total = Pack.FILES.size
+        val more = Pack.allReady(this, Pack.BEST)
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg(Pal.card, if (ready == total) Pal.borderQuiet else Pal.border, 20)
@@ -188,7 +189,7 @@ class MainActivity : ComponentActivity() {
         }
         card.addView(TextView(this).apply {
             text = when {
-                ready == total -> "The pack is on this phone"
+                ready == total -> if (more) "The full pack is on this phone" else "The pack is on this phone"
                 ready == 0 -> "AI models, downloaded once"
                 else -> "Pack incomplete: $ready of $total models"
             }
@@ -196,8 +197,9 @@ class MainActivity : ComponentActivity() {
         })
         packStatus = TextView(this).apply {
             text = when {
-                ready == total -> "Cutout, Remove, Select, Enlarge and Portrait blur run with real models, on this phone. Delete the pack any time; the classical tools keep working."
-                ready == 0 -> "129 MB from this app's own GitHub, each file checked by its fingerprint before use. The pack lives apart from the app and can be deleted."
+                ready == total && more -> "Cutout, Noise and Enlarge use their strongest engines. Each of them also has a Quick choice."
+                ready == total -> "Select, Cutout, Remove, Blur, Noise and Enlarge run on this phone. Best quality adds slower, stronger engines for Cutout, Noise and Enlarge."
+                ready == 0 -> "${Pack.megabytes(Pack.FILES)} MB from this app's own GitHub, each file checked by its fingerprint before use. The pack lives apart from the app and can be deleted."
                 else -> "Some models are missing or damaged. Download again to repair; only the missing files are fetched."
             }
             tSecondary()
@@ -219,7 +221,15 @@ class MainActivity : ComponentActivity() {
                 text = if (ready == 0) "Download the pack" else "Repair the pack"
                 styleGoldButton(); textSize = 14f
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
-                setOnClickListener { downloadPack() }
+                setOnClickListener { downloadPack(Pack.FILES) }
+            })
+        }
+        if (ready == total && !more) {
+            row.addView(TextView(this).apply {
+                text = "Add best quality, ${Pack.megabytes(Pack.BEST)} MB"
+                styleGoldButton(); textSize = 14f
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.7f).apply { rightMargin = dp(8) }
+                setOnClickListener { downloadPack(Pack.BEST) }
             })
         }
         if (ready > 0) {
@@ -242,7 +252,7 @@ class MainActivity : ComponentActivity() {
         packBox.addView(card)
     }
 
-    private fun downloadPack() {
+    private fun downloadPack(set: List<ModelFile>) {
         if (packBusy) return
         packBusy = true
         packBar?.visibility = android.view.View.VISIBLE
@@ -250,10 +260,10 @@ class MainActivity : ComponentActivity() {
         Thread {
             try {
                 var lastPost = 0L
-                val ok = Pack.downloadAll(this) { label, done, total, frac ->
+                val ok = Pack.download(this, set) { label, done, total, frac ->
                     // One UI update every 120 ms at most; the reader calls this every 64 KB.
                     val now = System.currentTimeMillis()
-                    if (now - lastPost < 120 && done < total) return@downloadAll
+                    if (now - lastPost < 120 && done < total) return@download
                     lastPost = now
                     runOnUiThread {
                         packBar?.progress = (frac * 1000).toInt()
