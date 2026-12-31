@@ -1,23 +1,38 @@
 package com.oscarvelz.candor
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
-import android.graphics.Paint
 import android.graphics.PointF
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffColorFilter
+import com.oscarvelz.candor.engine.Grade
+import com.oscarvelz.candor.engine.Lut
+import com.oscarvelz.candor.engine.Matte
+import com.oscarvelz.candor.engine.Mode
+import com.oscarvelz.candor.engine.Par
+import com.oscarvelz.candor.engine.Place
+import com.oscarvelz.candor.engine.Planes
+import com.oscarvelz.candor.engine.Develop
+import com.oscarvelz.candor.engine.Surround
 import kotlin.math.max
 import kotlin.math.min
 
+enum class Kind(val key: String) { PHOTO("photo"), ADJUST("adjust"), FILL("fill");
+    companion object { fun of(k: String?) = values().firstOrNull { it.key == k } ?: PHOTO } }
+
+/** A colour or a two-colour gradient. */
+data class Paintwork(val a: Int, val b: Int = a, val style: Int = 0, val angle: Int = 90) {
+    companion object { const val SOLID = 0; const val LINEAR = 1; const val RADIAL = 2 }
+}
+
 /**
- * A photo layer, in the PhotoLayers sense, upgraded: the layer carries
- * its pixels, a pristine copy (so the restore brush can bring back what
- * the erase brush took), an alpha mask (white = keep), a transform in
- * base-image coordinates, and non-destructive colour, feather and
- * shadow settings. The base photo is layer zero and text stays on top.
+ * One layer of the stack. A PHOTO carries pixels; an ADJUST carries a
+ * recipe that acts on everything below it; a FILL carries a colour. All
+ * three share the same mask (white = shows), blend mode, opacity and
+ * placement, so whatever is true for one is true for the others.
+ *
+ * Bitmaps are never edited in place once the history has seen them:
+ * a brush stroke starts by replacing the mask with a copy. That is what
+ * lets an undo step cost a few numbers instead of a full copy.
  */
 class PLayer(
     val id: Long,
@@ -33,168 +48,231 @@ class PLayer(
     var flipH: Boolean = false,
     var feather: Int = 0,                  // 0..30
     var shadow: Int = 0,                   // 0..100
-    var bright: Int = 0, var contrast: Int = 0, var sat: Int = 0
+    // Colour as 1.4.0 stored it. Still drawn, so an old draft looks the same.
+    var bright: Int = 0, var contrast: Int = 0, var sat: Int = 0,
+    val kind: Kind = Kind.PHOTO,
+    var mode: Mode = Mode.NORMAL,
+    var clip: Boolean = false,             // shows only where the layer below has pixels
+    var locked: Boolean = false,
+    var grade: Grade? = null,              // ADJUST: the recipe. PHOTO: this photo's own develop
+    var lookId: String? = null,
+    var fill: Paintwork? = null,
+    var shadowBlur: Int = 30, var shadowDist: Int = 20,
+    var outline: Int = 0, var outlineColor: Int = Color.WHITE,
+    /** Size of the layer's own space. A photo's is its bitmap; the others span the picture they were made on. */
+    val lw: Int = bitmap.width, val lh: Int = bitmap.height,
+    private val cache: LayerCache = LayerCache()
 ) {
-    private var effCache: Bitmap? = null
-    private var silCache: Bitmap? = null
-    private var lastEffTime: Long = 0
-    var effDirty: Boolean = true
+    /** The same layer for the history or the render thread: numbers copied, pixels shared. */
+    fun snap(shareCache: Boolean = true): PLayer = PLayer(id, name, bitmap, srcBitmap, alphaMask, cx, cy, scale, rotation,
+        opacity, visible, flipH, feather, shadow, bright, contrast, sat, kind, mode, clip, locked, grade?.copy(), lookId,
+        fill, shadowBlur, shadowDist, outline, outlineColor, lw, lh, if (shareCache) cache else LayerCache())
 
-    /** Force the next eff() to rebuild at once (stroke finished, cut applied). */
-    fun invalidateEff() { effDirty = true; lastEffTime = 0 }
+    fun twin(): PLayer = PLayer(System.nanoTime(), "$name copy", bitmap, srcBitmap, alphaMask, cx, cy, scale, rotation,
+        opacity, visible, flipH, feather, shadow, bright, contrast, sat, kind, mode, clip, false, grade?.copy(), lookId,
+        fill, shadowBlur, shadowDist, outline, outlineColor, lw, lh)
 
-    fun eff(): Bitmap {
-        if (effDirty || effCache == null) {
-            // Mid-stroke throttle: rebuilding the effective bitmap on every
-            // brush event made layer erasing crawl. Within 90 ms the stale
-            // render stands; the stroke's end forces an exact rebuild.
-            val now = System.currentTimeMillis()
-            if (effCache != null && now - lastEffTime < 90) return effCache!!
-            effCache = Layers.effective(this)
-            lastEffTime = now
-            silCache = null
-            effDirty = false
-        }
-        return effCache!!
+    /** Tell the caches that the mask was painted on. */
+    fun maskTouched() { cache.maskVersion++ }
+    val maskVersion: Int get() = cache.maskVersion
+
+    /** Replace the mask by a private copy before painting, so the undo step keeps the old one. */
+    fun ownMask(startShown: Boolean = true): Bitmap {
+        val old = alphaMask
+        val m = if (old != null) Imaging.copy(old) else newMask(startShown)
+        alphaMask = m; maskTouched()
+        return m
     }
 
-    fun silhouette(): Bitmap {
-        eff()
-        if (silCache == null) silCache = Layers.silhouetteOf(effCache!!)
-        return silCache!!
+    fun newMask(shown: Boolean): Bitmap {
+        val k = min(1f, MASK_MAX / max(lw, lh).toFloat())
+        return Bitmap.createBitmap(max(1, (lw * k).toInt()), max(1, (lh * k).toInt()), Bitmap.Config.ARGB_8888)
+            .apply { eraseColor(if (shown) Color.WHITE else Color.BLACK) }
     }
 
-    /** The drawing transform: base-image px -> layer-local px (centred). */
+    /** Layer-local px (centred) -> base-image px. */
     fun matrix(): Matrix = Matrix().apply {
         setTranslate(cx, cy)
         preRotate(rotation)
         preScale(if (flipH) -scale else scale, scale)
-        preTranslate(-bitmap.width / 2f, -bitmap.height / 2f)
+        preTranslate(-lw / 2f, -lh / 2f)
     }
 
-    fun inverse(): Matrix {
-        val m = matrix()
-        val inv = Matrix()
-        m.invert(inv)
-        return inv
-    }
+    fun inverse(): Matrix { val inv = Matrix(); matrix().invert(inv); return inv }
 
-    /** Base-image point -> layer bitmap pixel coordinates. */
-    fun toLocal(bx: Float, by: Float): PointF {
-        val pts = floatArrayOf(bx, by)
-        inverse().mapPoints(pts)
-        return PointF(pts[0], pts[1])
-    }
-
-    /** Layer bitmap pixel -> base-image coordinates. */
-    fun toBase(lx: Float, ly: Float): PointF {
-        val pts = floatArrayOf(lx, ly)
-        matrix().mapPoints(pts)
-        return PointF(pts[0], pts[1])
-    }
+    fun toLocal(bx: Float, by: Float): PointF { val p = floatArrayOf(bx, by); inverse().mapPoints(p); return PointF(p[0], p[1]) }
+    fun toBase(lx: Float, ly: Float): PointF { val p = floatArrayOf(lx, ly); matrix().mapPoints(p); return PointF(p[0], p[1]) }
 
     fun hit(bx: Float, by: Float): Boolean {
+        if (kind != Kind.PHOTO) return false
         val p = toLocal(bx, by)
-        return p.x in 0f..bitmap.width.toFloat() && p.y in 0f..bitmap.height.toFloat()
+        return p.x in 0f..lw.toFloat() && p.y in 0f..lh.toFloat()
     }
 
-    /** Bottom-right corner in base-image coordinates: the scale/rotate handle. */
-    fun handlePoint(): PointF = toBase(bitmap.width.toFloat(), bitmap.height.toFloat())
+    fun handlePoint(): PointF = toBase(lw.toFloat(), lh.toFloat())
+
+    /** The pixels to draw: the photo, developed by its own recipe when it has one. */
+    fun pixels(): Bitmap {
+        val g = grade
+        return if (kind != Kind.PHOTO || g == null || g.isNeutral) bitmap else cache.developed(bitmap, g)
+    }
+
+    /** The mask to draw through, or null when everything shows. */
+    fun cover(): Bitmap? = if (feather <= 0) alphaMask else cache.feathered(this)
+
+    fun shadowBitmap(): Bitmap = cache.shadowOf(this)
+    fun outlineBitmap(): Bitmap = cache.outlineOf(this)
+
+    /** Everything that changes how this layer draws, for the render cache. */
+    fun key(): Int {
+        var h = System.identityHashCode(bitmap)
+        fun a(v: Any?) { h = h * 31 + (v?.hashCode() ?: 0) }
+        a(System.identityHashCode(alphaMask)); a(maskVersion); a(cx); a(cy); a(scale); a(rotation); a(opacity); a(visible); a(flipH)
+        a(feather); a(shadow); a(bright); a(contrast); a(sat); a(mode.ordinal); a(clip); a(grade); a(grade?.curves?.contentHashCode()); a(fill)
+        a(shadowBlur); a(shadowDist); a(outline); a(outlineColor)
+        return h
+    }
+
+    companion object { const val MASK_MAX = 2048 }
+}
+
+/** Derived pictures of a layer, kept until something they depend on changes. */
+class LayerCache {
+    @Volatile var maskVersion = 0
+    private var dev: Bitmap? = null; private var devSrc: Bitmap? = null; private var devGrade: Grade? = null
+    private var fea: Bitmap? = null; private var feaKey = 0
+    private var sha: Bitmap? = null; private var shaKey = 0
+    private var out: Bitmap? = null; private var outKey = 0
+
+    @Synchronized fun developed(src: Bitmap, g: Grade): Bitmap {
+        dev?.let { if (devSrc === src && devGrade == g) return it }
+        return Develops.whole(src, g).also { dev = it; devSrc = src; devGrade = g.copy() }
+    }
+
+    private fun shapeKey(l: PLayer) = (System.identityHashCode(l.bitmap) * 31 + System.identityHashCode(l.alphaMask)) * 31 + maskVersion
+
+    /** Alpha of photo and mask together, at most [side] px, with [pad] empty pixels around. */
+    private fun shape(l: PLayer, side: Int, pad: Int): Triple<FloatArray, Int, Int> {
+        val k = min(1f, side / max(l.lw, l.lh).toFloat())
+        val w = max(1, (l.lw * k).toInt()); val h = max(1, (l.lh * k).toInt())
+        val b = Bitmap.createScaledBitmap(l.bitmap, w, h, true)
+        val px = IntArray(w * h); b.getPixels(px, 0, w, 0, 0, w, h)
+        val m = l.alphaMask?.let { am -> val s = Bitmap.createScaledBitmap(am, w, h, true); IntArray(w * h).also { s.getPixels(it, 0, w, 0, 0, w, h) } }
+        val ww = w + 2 * pad; val hh = h + 2 * pad
+        val a = FloatArray(ww * hh)
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = y * w + x
+            a[(y + pad) * ww + x + pad] = (px[i] ushr 24) / 255f * (if (m != null) (m[i] and 255) / 255f else 1f)
+        }
+        return Triple(a, ww, hh)
+    }
+
+    /** Edge softened inwards, so a feathered cutout never shows its old background. */
+    @Synchronized fun feathered(l: PLayer): Bitmap {
+        val key = shapeKey(l) * 31 + l.feather
+        fea?.let { if (feaKey == key) return it }
+        val side = 1024; val pad = 34
+        val (a, w, h) = shape(l, side, pad)
+        Planes.gauss(a, w, h, l.feather * min(side, max(l.lw, l.lh)) / 1024f)
+        val iw = w - 2 * pad; val ih = h - 2 * pad
+        val px = IntArray(iw * ih)
+        for (y in 0 until ih) for (x in 0 until iw) {
+            val v = (Lut.Eval.smooth(0.42f, 0.98f, a[(y + pad) * w + x + pad]) * 255 + .5f).toInt()
+            px[y * iw + x] = Color.rgb(v, v, v)
+        }
+        return Bitmap.createBitmap(px, iw, ih, Bitmap.Config.ARGB_8888).also { fea = it; feaKey = key }
+    }
+
+    /** Black, soft, a little larger than the layer: PAD of its size extra on each side. */
+    @Synchronized fun shadowOf(l: PLayer): Bitmap {
+        val key = shapeKey(l) * 31 + l.shadowBlur
+        sha?.let { if (shaKey == key) return it }
+        val side = 320; val pad = (side * PAD).toInt()
+        val (a, w, h) = shape(l, side, pad)
+        Planes.gauss(a, w, h, 0.8f + l.shadowBlur * 0.26f)
+        val px = IntArray(w * h) { ((a[it] * 255 + .5f).toInt().coerceIn(0, 255)) shl 24 }
+        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888).also { sha = it; shaKey = key }
+    }
+
+    /** A clean border that follows the shape, like a printed sticker. */
+    @Synchronized fun outlineOf(l: PLayer): Bitmap {
+        val key = (shapeKey(l) * 31 + l.outline) * 31 + l.outlineColor
+        out?.let { if (outKey == key) return it }
+        val side = 760; val pad = (side * PAD).toInt()
+        val (a, w, h) = shape(l, side, pad)
+        val d = Matte.distance(BooleanArray(w * h) { a[it] > 0.5f }, w, h)
+        val r = l.outline / 100f * side * 0.055f
+        val rgb = l.outlineColor and 0xFFFFFF
+        val px = IntArray(w * h) { (((r - d[it] + 0.5f).coerceIn(0f, 1f) * 255 + .5f).toInt() shl 24) or rgb }
+        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888).also { out = it; outKey = key }
+    }
+
+    companion object { const val PAD = 0.125f }
+}
+
+/** Runs a recipe over a whole bitmap in strips: any size, little extra memory. */
+object Develops {
+    fun whole(src: Bitmap, g: Grade): Bitmap {
+        if (g.isNeutral) return src
+        val w = src.width; val h = src.height
+        val sur = surround(src, g)
+        val scale = 1f; val asp = w / h.toFloat(); val side = max(w, h)
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val m = (Develop.margin(g, Place(0f, 0f, 0f, 0f, scale, asp, side)) + 7) / 8 * 8
+        val rows = 640
+        val px = IntArray(w * (min(rows, h) + 2 * m))
+        var y = 0
+        while (y < h) {
+            val n = min(rows, h - y)
+            val a = max(0, y - m); val b = min(h, y + n + m)
+            src.getPixels(px, 0, w, 0, a, w, b - a)
+            Develop.run(px, w, b - a, g, sur, Place(0f, a / h.toFloat(), 1f / w, 1f / h, scale, asp, side))
+            out.setPixels(px, (y - a) * w, w, 0, y, w, n)
+            y += n
+        }
+        return out
+    }
+
+    fun surround(src: Bitmap, g: Grade): Surround? {
+        if (!g.hasLocal) return null
+        val s = Mips.fit(src, Surround.SIZE)
+        val px = IntArray(s.width * s.height); s.getPixels(px, 0, s.width, 0, 0, s.width, s.height)
+        return Surround.measure(px, s.width, s.height, g)
+    }
 }
 
 object Layers {
-
-    /** bitmap + alpha mask + feathered alpha. Returns the bitmap itself when untouched. */
-    fun effective(l: PLayer): Bitmap {
-        var out = l.bitmap
-        val mask = l.alphaMask
-        if (mask != null) {
-            out = Imaging.applyAlphaMask(Imaging.copy(l.bitmap), mask)
-        }
-        if (l.feather > 0) {
-            out = featherAlpha(Imaging.copy(out), l.feather)
-        }
-        return out
-    }
-
-    /** Soften the alpha edge: blur the alpha channel, multiply it back in. */
-    private fun featherAlpha(src: Bitmap, feather: Int): Bitmap {
-        val w = src.width; val h = src.height
-        val alpha = Imaging.alphaFromBitmap(src)
-        val div = 1 + feather / 2
-        val small = Bitmap.createScaledBitmap(alpha, max(1, w / div), max(1, h / div), true)
-        val blurred = Bitmap.createScaledBitmap(small, w, h, true)
-        val sp = IntArray(w * h); src.getPixels(sp, 0, w, 0, 0, w, h)
-        val bp = IntArray(w * h); blurred.getPixels(bp, 0, w, 0, 0, w, h)
-        for (i in sp.indices) {
-            val a = Color.alpha(sp[i]) * Color.red(bp[i]) / 255
-            sp[i] = Color.argb(a, Color.red(sp[i]), Color.green(sp[i]), Color.blue(sp[i]))
-        }
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        out.setPixels(sp, 0, w, 0, 0, w, h)
-        return out
-    }
-
-    /** A blurred black silhouette of the layer's alpha, for its shadow. */
-    fun silhouetteOf(eff: Bitmap): Bitmap {
-        val w = eff.width; val h = eff.height
-        val sil = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(sil)
-        val p = Paint().apply { colorFilter = PorterDuffColorFilter(Color.BLACK, PorterDuff.Mode.SRC_IN) }
-        c.drawBitmap(eff, 0f, 0f, p)
-        val div = 12
-        val small = Bitmap.createScaledBitmap(sil, max(1, w / div), max(1, h / div), true)
-        return Bitmap.createScaledBitmap(small, w, h, true)
-    }
-
-    /**
-     * Draw one layer onto a canvas that is already in base-image
-     * coordinates (the editor view applies its fit transform, the
-     * flatten pass uses identity). Shadow goes first, under the layer.
-     */
-    fun drawLayer(canvas: Canvas, l: PLayer) {
-        if (!l.visible || l.opacity <= 0) return
-        val eff = l.eff()
-        canvas.save()
-        canvas.translate(l.cx, l.cy)
-        canvas.rotate(l.rotation)
-        canvas.scale(if (l.flipH) -l.scale else l.scale, l.scale)
-        if (l.shadow > 0) {
-            val off = l.shadow * 0.22f / max(l.scale, 0.01f)   // in layer px: ~0..22 base px
-            val sp = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-                alpha = (l.shadow / 100f * 0.55f * l.opacity).toInt().coerceIn(0, 255)
-            }
-            canvas.drawBitmap(l.silhouette(), -eff.width / 2f + off, -eff.height / 2f + off, sp)
-        }
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-            alpha = l.opacity
-            if (l.bright != 0 || l.contrast != 0 || l.sat != 0) {
-                colorFilter = ColorMatrixColorFilter(Imaging.adjustMatrix(l.bright, l.contrast, l.sat, 0, 0))
-            }
-        }
-        canvas.drawBitmap(eff, -eff.width / 2f, -eff.height / 2f, paint)
-        canvas.restore()
-    }
-
-    /** Multiply a new cut mask into the layer's alpha mask (white = keep). */
+    /** Multiply a new cut into the layer's mask (white = keep). */
     fun composeCut(l: PLayer, cutMask: Bitmap) {
-        val w = l.bitmap.width; val h = l.bitmap.height
-        val cut = if (cutMask.width == w && cutMask.height == h) cutMask
-        else Bitmap.createScaledBitmap(cutMask, w, h, true)
         val existing = l.alphaMask
-        if (existing == null) {
-            l.alphaMask = Imaging.copy(cut)
-        } else {
-            val ep = IntArray(w * h); existing.getPixels(ep, 0, w, 0, 0, w, h)
-            val cp = IntArray(w * h); cut.getPixels(cp, 0, w, 0, 0, w, h)
-            for (i in ep.indices) {
-                val a = Color.red(ep[i]) * Color.red(cp[i]) / 255
-                ep[i] = Color.rgb(a, a, a)
-            }
-            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            out.setPixels(ep, 0, w, 0, 0, w, h)
-            l.alphaMask = out
+        if (existing == null) { l.alphaMask = cutMask; l.maskTouched(); return }
+        val w = existing.width; val h = existing.height
+        val cut = if (cutMask.width == w && cutMask.height == h) cutMask else Bitmap.createScaledBitmap(cutMask, w, h, true)
+        val ep = IntArray(w * h); existing.getPixels(ep, 0, w, 0, 0, w, h)
+        val cp = IntArray(w * h); cut.getPixels(cp, 0, w, 0, 0, w, h)
+        Par.rows(h) { a, b -> for (i in a * w until b * w) { val v = (ep[i] and 255) * (cp[i] and 255) / 255; ep[i] = Color.rgb(v, v, v) } }
+        l.alphaMask = Bitmap.createBitmap(ep, w, h, Bitmap.Config.ARGB_8888); l.maskTouched()
+    }
+
+    fun invert(l: PLayer) {
+        val m = l.alphaMask ?: l.newMask(true)
+        val w = m.width; val h = m.height
+        val p = IntArray(w * h); m.getPixels(p, 0, w, 0, 0, w, h)
+        for (i in p.indices) { val v = 255 - (p[i] and 255); p[i] = Color.rgb(v, v, v) }
+        l.alphaMask = Bitmap.createBitmap(p, w, h, Bitmap.Config.ARGB_8888); l.maskTouched()
+    }
+
+    /** A mask from the picture's own light: the bright parts, or the dark parts. */
+    fun lightMask(of: Bitmap, bright: Boolean): Bitmap {
+        val s = Mips.fit(of, 1400)
+        val w = s.width; val h = s.height
+        val p = IntArray(w * h); s.getPixels(p, 0, w, 0, 0, w, h)
+        val y = FloatArray(w * h) { Planes.luma(p[it]) }
+        Planes.gauss(y, w, h, 1.2f)
+        for (i in p.indices) {
+            val t = if (bright) Lut.Eval.smooth(0.42f, 0.86f, y[i]) else 1f - Lut.Eval.smooth(0.14f, 0.56f, y[i])
+            val v = (t * 255 + .5f).toInt(); p[i] = Color.rgb(v, v, v)
         }
-        l.invalidateEff()
+        return Bitmap.createBitmap(p, w, h, Bitmap.Config.ARGB_8888)
     }
 }

@@ -4,16 +4,20 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.Rect
+import com.oscarvelz.candor.engine.Fill
+import com.oscarvelz.candor.engine.Matte
+import com.oscarvelz.candor.engine.Par
+import com.oscarvelz.candor.engine.Planes
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * All image work is local and classical: color matrices, a pyramid
- * diffusion inpaint, a border flood-fill cutout and an unsharp mask.
- * No model, no network, nothing leaves the phone.
+ * The tools that need no model: filling a painted mark from the picture
+ * around it, a border flood-fill cutout, and putting masks to work.
+ * Nothing leaves the phone.
  */
 object Imaging {
 
@@ -28,14 +32,7 @@ object Imaging {
 
     // ---------- color ----------
 
-    fun applyMatrix(src: Bitmap, m: ColorMatrix): Bitmap {
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-        val p = Paint().apply { colorFilter = ColorMatrixColorFilter(m) }
-        Canvas(out).drawBitmap(src, 0f, 0f, p)
-        return out
-    }
-
-    /** brightness/contrast/saturation/warmth in -100..100, fade 0..100. */
+    /** The colour maths of 1.4.0, kept only so layers saved by it still look the same. */
     fun adjustMatrix(brightness: Int, contrast: Int, saturation: Int, warmth: Int, fade: Int): ColorMatrix {
         val b = brightness * 1.2f                       // -120..120 added
         val c = 1f + contrast / 100f * 0.9f              // 0.1..1.9
@@ -54,163 +51,92 @@ object Imaging {
         return m
     }
 
-    data class FilterDef(val name: String, val matrix: ColorMatrix)
+    // ---------- remove, without a model ----------
 
-    private fun cm(r: FloatArray): ColorMatrix = ColorMatrix(r)
-
-    val filters: List<FilterDef> by lazy {
-        listOf(
-            FilterDef("Original", ColorMatrix()),
-            FilterDef("Vivid", ColorMatrix().apply { setSaturation(1.45f) }),
-            FilterDef("Warm", cm(floatArrayOf(
-                1.12f, 0f, 0f, 0f, 6f, 0f, 1.02f, 0f, 0f, 0f, 0f, 0f, 0.9f, 0f, -4f, 0f, 0f, 0f, 1f, 0f))),
-            FilterDef("Cool", cm(floatArrayOf(
-                0.92f, 0f, 0f, 0f, -4f, 0f, 1.0f, 0f, 0f, 0f, 0f, 0f, 1.12f, 0f, 6f, 0f, 0f, 0f, 1f, 0f))),
-            FilterDef("Mono", ColorMatrix().apply { setSaturation(0f) }),
-            FilterDef("Vintage", ColorMatrix(floatArrayOf(
-                0.9f, 0.15f, 0.08f, 0f, 12f,
-                0.1f, 0.8f, 0.1f, 0f, 8f,
-                0.08f, 0.12f, 0.65f, 0f, 4f,
-                0f, 0f, 0f, 1f, 0f)).apply { postConcat(ColorMatrix().apply { setSaturation(0.75f) }) }),
-            FilterDef("Soft", ColorMatrix(floatArrayOf(
-                1.02f, 0f, 0f, 0f, 14f, 0f, 1.02f, 0f, 0f, 12f, 0f, 0f, 1.02f, 0f, 10f, 0f, 0f, 0f, 1f, 0f))
-                .apply { postConcat(ColorMatrix().apply { setSaturation(0.9f) }) })
-        )
+    /**
+     * Fill the painted region with pieces of the picture around it. Works on
+     * a crop around the paint, so a small mark costs little on a large photo
+     * and the rest of the photo is not touched at all.
+     * maskBmp: white strokes on transparent, any size with the photo's shape.
+     */
+    fun inpaint(src: Bitmap, maskBmp: Bitmap): Bitmap {
+        val box = paintBounds(src, maskBmp) ?: return src
+        val grow = (max(box.width(), box.height()) * 1.1f).toInt().coerceAtLeast(max(src.width, src.height) / 24)
+        val r = Rect(max(0, box.left - grow), max(0, box.top - grow), min(src.width, box.right + grow), min(src.height, box.bottom + grow))
+        val k = min(1f, 900f / max(r.width(), r.height()))
+        val w = max(8, (r.width() * k).toInt()); val h = max(8, (r.height() * k).toInt())
+        val crop = cropTo(src, r, w, h)
+        val px = IntArray(w * h); crop.getPixels(px, 0, w, 0, 0, w, h)
+        val m = maskIn(src, maskBmp, r, w, h)
+        // Reach a little past the stroke: the edge of a mark is part of the mark.
+        val d = Matte.distance(BooleanArray(w * h) { m[it] > 0.35f }, w, h)
+        val reach = max(1.5f, max(w, h) / 300f)
+        val hole = BooleanArray(w * h) { d[it] <= reach || px[it] ushr 24 < 8 }
+        val f = Fill.fill(px, w, h, hole)
+        val filled = Bitmap.createBitmap(f, w, h, Bitmap.Config.ARGB_8888)
+        val soft = FloatArray(w * h) { if (d[it] <= reach) 1f else 0f }
+        return patch(src, r, filled, soft, w, h)
     }
 
-    /** Unsharp mask: out = src + amount * (src - blurred(src)). amount 0..2. */
-    fun sharpen(src: Bitmap, amount: Float): Bitmap {
-        if (amount <= 0.01f) return copy(src)
-        val small = scaled(src, 512)
-        val blur = Bitmap.createScaledBitmap(small, src.width, src.height, true)
-        val sp = IntArray(src.width * src.height); src.getPixels(sp, 0, src.width, 0, 0, src.width, src.height)
-        val bp = IntArray(src.width * src.height); blur.getPixels(bp, 0, src.width, 0, 0, src.width, src.height)
-        for (i in sp.indices) {
-            val s = sp[i]; val u = bp[i]
-            fun ch(sv: Int, uv: Int): Int = (sv + amount * (sv - uv)).toInt().coerceIn(0, 255)
-            sp[i] = Color.argb(Color.alpha(s),
-                ch(Color.red(s), Color.red(u)), ch(Color.green(s), Color.green(u)), ch(Color.blue(s), Color.blue(u)))
-        }
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-        out.setPixels(sp, 0, src.width, 0, 0, src.width, src.height)
+    /** Where the paint is, in photo pixels. Null when there is none. */
+    fun paintBounds(src: Bitmap, mask: Bitmap): Rect? {
+        val s = Mips.fit(mask, 512)
+        val p = IntArray(s.width * s.height); s.getPixels(p, 0, s.width, 0, 0, s.width, s.height)
+        var x0 = s.width; var x1 = -1; var y0 = s.height; var y1 = -1
+        for (y in 0 until s.height) for (x in 0 until s.width) if (p[y * s.width + x] ushr 24 > 40) {
+            if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y }
+        if (x1 < 0) return null
+        val kx = src.width / s.width.toFloat(); val ky = src.height / s.height.toFloat()
+        return Rect((x0 * kx).toInt(), (y0 * ky).toInt(), min(src.width, ((x1 + 1) * kx).toInt() + 1), min(src.height, ((y1 + 1) * ky).toInt() + 1))
+    }
+
+    fun cropTo(src: Bitmap, r: Rect, w: Int, h: Int): Bitmap {
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val k = min(w / r.width().toFloat(), h / r.height().toFloat())
+        val m = Mips.forScale(src, k)
+        val s = m.width / src.width.toFloat(); val t = m.height / src.height.toFloat()
+        val c = Canvas(out)
+        c.scale(w / r.width().toFloat(), h / r.height().toFloat()); c.translate(-r.left.toFloat(), -r.top.toFloat()); c.scale(1 / s, 1 / t)
+        c.drawBitmap(m, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
         return out
     }
 
-    // ---------- inpaint (pyramid diffusion) ----------
+    /** Alpha of the painted mask over rect [r], as 0..1 at [w] x [h]. */
+    fun maskIn(src: Bitmap, mask: Bitmap, r: Rect, w: Int, h: Int): FloatArray {
+        val kx = mask.width / src.width.toFloat(); val ky = mask.height / src.height.toFloat()
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        c.scale(w / (r.width() * kx), h / (r.height() * ky)); c.translate(-r.left * kx, -r.top * ky)
+        c.drawBitmap(mask, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+        val p = IntArray(w * h); out.getPixels(p, 0, w, 0, 0, w, h)
+        return FloatArray(w * h) { (p[it] ushr 24) / 255f }
+    }
 
     /**
-     * Fill the masked region by diffusing the surrounding picture into it,
-     * coarse to fine. Best on small and medium marks over fairly even
-     * surroundings; large objects over busy detail will smear, by design
-     * of the classical method, and the app says so at the tool.
-     * maskBmp: white strokes on transparent, same size as src.
+     * Put [filled] back over rect [r] of the photo, only where [soft] says.
+     * Everything outside the mask keeps its original pixels, bit for bit.
      */
-    fun inpaint(src: Bitmap, maskBmp: Bitmap): Bitmap {
-        val work = scaled(src, 640)
-        val mw = work.width; val mh = work.height
-        val maskSmall = Bitmap.createScaledBitmap(maskBmp, mw, mh, true)
-        val mp = IntArray(mw * mh); maskSmall.getPixels(mp, 0, mw, 0, 0, mw, mh)
-        var any = false
-        val mask0 = BooleanArray(mw * mh) { i -> (Color.alpha(mp[i]) > 110).also { if (it) any = true } }
-        if (!any) return copy(src)
-        val sp = IntArray(mw * mh); work.getPixels(sp, 0, mw, 0, 0, mw, mh)
-
-        // Build pyramid levels (nearest sample down, mask = any child).
-        data class Level(val w: Int, val h: Int, val px: IntArray, val fixed: BooleanArray)
-        val levels = mutableListOf<Level>()
-        levels.add(Level(mw, mh, sp.copyOf(), mask0.map { !it }.toBooleanArray()))
-        while (levels.size < 6) {
-            val top = levels.last()
-            if (min(top.w, top.h) <= 24) break
-            val w2 = (top.w + 1) / 2; val h2 = (top.h + 1) / 2
-            val px2 = IntArray(w2 * h2); val fx2 = BooleanArray(w2 * h2)
-            for (y in 0 until h2) for (x in 0 until w2) {
-                val sx = min(x * 2, top.w - 1); val sy = min(y * 2, top.h - 1)
-                px2[y * w2 + x] = top.px[sy * top.w + sx]
-                // parent is a hole if the sampled child is a hole
-                fx2[y * w2 + x] = top.fixed[sy * top.w + sx]
-            }
-            levels.add(Level(w2, h2, px2, fx2))
-        }
-
-        fun neighbors(idx: Int, w: Int, h: Int): IntArray {
-            val x = idx % w; val y = idx / w
-            val list = ArrayList<Int>(4)
-            if (x > 0) list.add(idx - 1)
-            if (x < w - 1) list.add(idx + 1)
-            if (y > 0) list.add(idx - w)
-            if (y < h - 1) list.add(idx + w)
-            return list.toIntArray()
-        }
-
-        // Fill the coarsest level by neighbour propagation.
-        val coarse = levels.last()
-        run {
-            val known = coarse.fixed.copyOf()
-            var remaining = known.count { !it }
-            var guard = coarse.w * coarse.h + 10
-            while (remaining > 0 && guard-- > 0) {
-                var changed = false
-                for (i in coarse.px.indices) {
-                    if (known[i]) continue
-                    var r = 0; var g = 0; var b = 0; var n = 0
-                    for (j in neighbors(i, coarse.w, coarse.h)) if (known[j]) {
-                        r += Color.red(coarse.px[j]); g += Color.green(coarse.px[j]); b += Color.blue(coarse.px[j]); n++
-                    }
-                    if (n > 0) {
-                        coarse.px[i] = Color.rgb(r / n, g / n, b / n)
-                        known[i] = true; remaining--; changed = true
-                    }
-                }
-                if (!changed) break
-            }
-        }
-
-        // Walk back up: seed each finer level from the one below, then relax.
-        for (li in levels.size - 2 downTo 0) {
-            val fine = levels[li]; val low = levels[li + 1]
-            for (y in 0 until fine.h) for (x in 0 until fine.w) {
-                val i = y * fine.w + x
-                if (!fine.fixed[i]) {
-                    val lx = min(x / 2, low.w - 1); val ly = min(y / 2, low.h - 1)
-                    fine.px[i] = low.px[ly * low.w + lx]
-                }
-            }
-            val tmp = fine.px.copyOf()
-            repeat(28) {
-                for (y in 0 until fine.h) for (x in 0 until fine.w) {
-                    val i = y * fine.w + x
-                    if (fine.fixed[i]) continue
-                    var r = 0; var g = 0; var b = 0; var n = 0
-                    for (j in neighbors(i, fine.w, fine.h)) {
-                        r += Color.red(fine.px[j]); g += Color.green(fine.px[j]); b += Color.blue(fine.px[j]); n++
-                    }
-                    if (n > 0) tmp[i] = Color.rgb(r / n, g / n, b / n)
-                }
-                System.arraycopy(tmp, 0, fine.px, 0, tmp.size)
-            }
-        }
-
-        val filledSmall = Bitmap.createBitmap(mw, mh, Bitmap.Config.ARGB_8888)
-        filledSmall.setPixels(levels[0].px, 0, mw, 0, 0, mw, mh)
-        val filledFull = Bitmap.createScaledBitmap(filledSmall, src.width, src.height, true)
-
-        // Feather the mask edge: shrink-blur the mask, use it as alpha.
-        val feather = Bitmap.createScaledBitmap(
-            Bitmap.createScaledBitmap(maskBmp, max(1, src.width / 24), max(1, src.height / 24), true),
-            src.width, src.height, true)
-        val fp = IntArray(src.width * src.height); feather.getPixels(fp, 0, src.width, 0, 0, src.width, src.height)
-        val ffp = IntArray(src.width * src.height); filledFull.getPixels(ffp, 0, src.width, 0, 0, src.width, src.height)
-        val op = IntArray(src.width * src.height); src.getPixels(op, 0, src.width, 0, 0, src.width, src.height)
-        for (i in op.indices) {
-            val a = Color.alpha(fp[i]) / 255f
-            if (a <= 0f) continue
-            val s = op[i]; val t = ffp[i]
-            fun mix(sv: Int, tv: Int): Int = (sv + (tv - sv) * a).toInt().coerceIn(0, 255)
-            op[i] = Color.argb(Color.alpha(s), mix(Color.red(s), Color.red(t)), mix(Color.green(s), Color.green(t)), mix(Color.blue(s), Color.blue(t)))
-        }
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-        out.setPixels(op, 0, src.width, 0, 0, src.width, src.height)
+    fun patch(src: Bitmap, r: Rect, filled: Bitmap, soft: FloatArray, w: Int, h: Int): Bitmap {
+        val s = soft.copyOf()
+        Planes.gauss(s, w, h, max(0.8f, max(w, h) / 420f))
+        val mp = IntArray(w * h) { ((s[it].coerceIn(0f, 1f) * 255 + .5f).toInt() shl 24) or 0xFFFFFF }
+        val rw = r.width(); val rh = r.height()
+        val big = Bitmap.createScaledBitmap(filled, rw, rh, true)
+        val bigM = Bitmap.createScaledBitmap(Bitmap.createBitmap(mp, w, h, Bitmap.Config.ARGB_8888), rw, rh, true)
+        val out = copy(src)
+        val a = IntArray(rw * rh); out.getPixels(a, 0, rw, r.left, r.top, rw, rh)
+        val b = IntArray(rw * rh); big.getPixels(b, 0, rw, 0, 0, rw, rh)
+        val m = IntArray(rw * rh); bigM.getPixels(m, 0, rw, 0, 0, rw, rh)
+        Par.rows(rh) { y0, y1 -> for (i in y0 * rw until y1 * rw) {
+            val t = m[i] ushr 24
+            if (t == 0) continue
+            val o = a[i]; val n = b[i]; val q = 255 - t
+            a[i] = (o and 0xFF000000.toInt()) or
+                ((((o ushr 16) and 255) * q + ((n ushr 16) and 255) * t + 127) / 255 shl 16) or
+                ((((o ushr 8) and 255) * q + ((n ushr 8) and 255) * t + 127) / 255 shl 8) or
+                (((o and 255) * q + (n and 255) * t + 127) / 255)
+        } }
+        out.setPixels(a, 0, rw, r.left, r.top, rw, rh)
         return out
     }
 
@@ -254,20 +180,37 @@ object Imaging {
         return Bitmap.createScaledBitmap(small, src.width, src.height, true)
     }
 
-    /** out alpha = src alpha * mask luminance. */
-    fun applyAlphaMask(src: Bitmap, mask: Bitmap): Bitmap {
-        val m = if (mask.width == src.width && mask.height == src.height) mask
-        else Bitmap.createScaledBitmap(mask, src.width, src.height, true)
-        val sp = IntArray(src.width * src.height); src.getPixels(sp, 0, src.width, 0, 0, src.width, src.height)
-        val mp = IntArray(src.width * src.height); m.getPixels(mp, 0, src.width, 0, 0, src.width, src.height)
-        for (i in sp.indices) {
-            val lum = (Color.red(mp[i]) + Color.green(mp[i]) + Color.blue(mp[i])) / 3
-            val a = Color.alpha(sp[i]) * lum / 255
-            sp[i] = Color.argb(a, Color.red(sp[i]), Color.green(sp[i]), Color.blue(sp[i]))
+    /**
+     * out alpha = src alpha * mask brightness. With [clean] the old
+     * background's colour is taken out of the half-transparent edge.
+     */
+    fun applyAlphaMask(src: Bitmap, mask: Bitmap, clean: Boolean = true): Bitmap {
+        val w = src.width; val h = src.height
+        val m = if (mask.width == w && mask.height == h) mask else Bitmap.createScaledBitmap(mask, w, h, true)
+        val sp = IntArray(w * h); src.getPixels(sp, 0, w, 0, 0, w, h)
+        val mp = IntArray(w * h); m.getPixels(mp, 0, w, 0, 0, w, h)
+        if (clean) {
+            // Edge colours are worked out small and only laid on the edge itself.
+            val k = min(1f, 1400f / max(w, h)); val sw = max(1, (w * k).toInt()); val sh = max(1, (h * k).toInt())
+            val s = if (k < 1f) Mips.fit(src, max(sw, sh)).let { if (it.width == sw && it.height == sh) it else Bitmap.createScaledBitmap(it, sw, sh, true) } else src
+            val p = IntArray(sw * sh); s.getPixels(p, 0, sw, 0, 0, sw, sh)
+            val sm = Bitmap.createScaledBitmap(m, sw, sh, true); val q = IntArray(sw * sh); sm.getPixels(q, 0, sw, 0, 0, sw, sh)
+            val before = p.copyOf()
+            Matte.cleanEdges(p, sw, sh, FloatArray(sw * sh) { (q[it] and 255) / 255f })
+            Par.rows(h) { a, b -> for (y in a until b) for (x in 0 until w) {
+                val i = y * w + x; val v = mp[i] and 255
+                if (v == 0 || v == 255) continue
+                val j = min(sh - 1, (y * k).toInt()) * sw + min(sw - 1, (x * k).toInt())
+                val c = sp[i]; val n = p[j]; val o = before[j]
+                fun ch(sft: Int) = (((c ushr sft) and 255) + ((n ushr sft) and 255) - ((o ushr sft) and 255)).coerceIn(0, 255) shl sft
+                sp[i] = (c and 0xFF000000.toInt()) or ch(16) or ch(8) or ch(0)
+            } }
         }
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-        out.setPixels(sp, 0, src.width, 0, 0, src.width, src.height)
-        return out
+        Par.rows(h) { a, b -> for (i in a * w until b * w) {
+            val v = (sp[i] ushr 24) * (mp[i] and 255) / 255
+            sp[i] = (v shl 24) or (sp[i] and 0xFFFFFF)
+        } }
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { it.setPixels(sp, 0, w, 0, 0, w, h) }
     }
 
     fun alphaFromBitmap(src: Bitmap): Bitmap {
@@ -279,8 +222,10 @@ object Imaging {
     }
 
     fun hasTransparency(b: Bitmap): Boolean {
-        val s = scaled(b, 128)
-        val px = IntArray(s.width * s.height); s.getPixels(px, 0, s.width, 0, 0, s.width, s.height)
-        return px.any { Color.alpha(it) < 250 }
+        if (!b.hasAlpha()) return false
+        // Every pixel, row by row: a small hole used to slip through the thumbnail test and be saved black.
+        val row = IntArray(b.width)
+        for (y in 0 until b.height) { b.getPixels(row, 0, b.width, 0, y, b.width, 1); for (c in row) if (c ushr 24 < 250) return true }
+        return false
     }
 }
