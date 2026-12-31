@@ -15,7 +15,9 @@ import com.oscarvelz.candor.engine.Grade
 import com.oscarvelz.candor.engine.Mode
 import com.oscarvelz.candor.engine.P
 import com.oscarvelz.candor.engine.Par
+import com.oscarvelz.candor.engine.Half
 import com.oscarvelz.candor.engine.Place
+import com.oscarvelz.candor.engine.Px
 import com.oscarvelz.candor.engine.Surround
 import java.util.WeakHashMap
 import kotlin.math.ceil
@@ -86,13 +88,13 @@ object Compositor {
         val w = s.base.width; val h = s.base.height
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val low = Low.of(s)
-        val rows = 512
+        val rows = strip(w)
         val m = margin(s, 1f)
         var y = 0
         while (y < h) {
             val n = min(rows, h - y)
             val a = max(0, y - m); val b = min(h, y + n + m)
-            val px = pixels(s, 1f, 0f, -a.toFloat(), w, b - a, low)
+            val px = pixels(s, 1f, 0f, -a.toFloat(), w, b - a, low).pack(y0 = a)
             out.setPixels(px, (y - a) * w, w, 0, y, w, n)
             y += n
         }
@@ -103,9 +105,12 @@ object Compositor {
         return out
     }
 
+    /** Rows worked at a time: fewer for a wide photo, so memory stays level. Whole eights keep the dither even. */
+    fun strip(w: Int): Int = (1_600_000 / w).coerceIn(96, 512) / 8 * 8
+
     /** A view of the picture: scaled by [k], shifted by [tx],[ty], in a [w] x [h] frame. */
     fun view(s: Scene, k: Float, tx: Float, ty: Float, w: Int, h: Int, low: Low? = null): Bitmap {
-        val px = pixels(s, k, tx, ty, w, h, low ?: Low.of(s))
+        val px = pixels(s, k, tx, ty, w, h, low ?: Low.of(s)).pack()
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         out.setPixels(px, 0, w, 0, 0, w, h)
         if (s.texts.isNotEmpty()) {
@@ -158,7 +163,7 @@ object Compositor {
                             val k = min(1f, Surround.SIZE / max(s.base.width, s.base.height).toFloat())
                             val w = max(1, (s.base.width * k).toInt()); val h = max(1, (s.base.height * k).toInt())
                             val sub = Scene(s.base, below.toList(), emptyList(), s.baseMask, s.baseMaskVersion, s.basePlace, s.ground)
-                            val px = pixels(sub, k, 0f, 0f, w, h, Low(HashMap(by)))
+                            val px = pixels(sub, k, 0f, 0f, w, h, Low(HashMap(by))).pack()
                             Surround.measure(px, w, h, g)!!.also { synchronized(cache) { cache[k2] = it } }
                         }
                     }
@@ -172,11 +177,12 @@ object Compositor {
 
     // ---------- the stack ----------
 
-    private fun pixels(s: Scene, k: Float, tx: Float, ty: Float, w: Int, h: Int, low: Low): IntArray {
+    private fun pixels(s: Scene, k: Float, tx: Float, ty: Float, w: Int, h: Int, low: Low): Px {
         val view = Matrix().apply { setScale(k, k); postTranslate(tx, ty) }
         val bw = s.base.width.toFloat(); val bh = s.base.height.toFloat()
-        val frame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val acc = IntArray(w * h)
+        // A deep photo (RAW) is drawn through a deep frame, so its extra depth reaches the working picture.
+        val frame = Bitmap.createBitmap(w, h, if (s.base.config == Bitmap.Config.RGBA_F16) Bitmap.Config.RGBA_F16 else Bitmap.Config.ARGB_8888)
+        val acc: Px
         run {
             val c = Canvas(frame)
             c.save(); c.concat(view); c.clipRect(0f, 0f, bw, bh)
@@ -184,7 +190,7 @@ object Compositor {
             s.basePlace?.let { c.concat(it) }
             drawFrom(c, s.base, bw, bh, k, copyPaint(null, 255))
             c.restore()
-            frame.getPixels(acc, 0, w, 0, 0, w, h)
+            acc = read(frame)
             s.baseMask?.let { m -> val mp = maskPixels(m, view, bw, bh, k, frame, w, h); mulAlpha(acc, mp, w, h) }
         }
         val place = Place(-tx / k / bw, -ty / k / bh, 1f / (k * bw), 1f / (k * bh), k, bw / bh, max(bw, bh).toInt())
@@ -200,14 +206,14 @@ object Compositor {
             if (l.visible && l.opacity > 0) {
                 if (l.kind == Kind.ADJUST) adjust(acc, l, l.grade, place, view, k, frame, w, h, low, false)
                 else {
-                    val src = raster(l, view, k, frame, w, h, inPic, place, acc) ?: IntArray(0)
-                    if (src.isNotEmpty()) {
+                    val src = raster(l, view, k, frame, w, h, inPic, place, acc)
+                    if (src != null) {
                         for (cl in clipped) {
                             if (cl.kind == Kind.ADJUST) adjust(src, cl, cl.grade, place, view, k, frame, w, h, low, true)
-                            else raster(cl, view, k, frame, w, h, inPic, place, null)?.let { Blend.over(src, it, w, h, cl.mode, cl.opacity, atop = true) }
+                            else raster(cl, view, k, frame, w, h, inPic, place, null)?.let { Blend.over(src, it, cl.mode, cl.opacity, atop = true) }
                         }
                         keepIn(src, w, h, inPic)
-                        Blend.over(acc, src, w, h, l.mode, l.opacity)
+                        Blend.over(acc, src, l.mode, l.opacity)
                     }
                 }
             }
@@ -232,11 +238,11 @@ object Compositor {
     }
 
     /** One photo or fill layer as pixels in the frame, its mask already applied. Shadow and outline go in first. */
-    private fun raster(l: PLayer, view: Matrix, k: Float, frame: Bitmap, w: Int, h: Int, inPic: IntArray, place: Place, under: IntArray?): IntArray? {
+    private fun raster(l: PLayer, view: Matrix, k: Float, frame: Bitmap, w: Int, h: Int, inPic: IntArray, place: Place, under: Px?): Px? {
         val m = Matrix(view).apply { preConcat(l.matrix()) }
         val r = RectF(0f, 0f, l.lw.toFloat(), l.lh.toFloat())
         if (l.kind == Kind.FILL) {
-            val px = IntArray(w * h)
+            val px = Px(w, h)
             fill(px, w, h, l.fill ?: Paintwork(Color.BLACK), inPic, place)
             l.cover()?.let { c -> mulAlpha(px, maskPixels(c, m, r.right, r.bottom, k * l.scale, frame, w, h), w, h) }
             return px
@@ -252,30 +258,27 @@ object Compositor {
         c.save(); c.concat(m)
         drawFrom(c, l.pixels(), lw, lh, s, copyPaint(l, 255))
         c.restore()
-        val px = IntArray(w * h); frame.getPixels(px, 0, w, 0, 0, w, h)
+        val px = read(frame)
         l.cover()?.let { cv -> mulAlpha(px, maskPixels(cv, m, lw, lh, s, frame, w, h), w, h) }
-        if (l.outline > 0) px.let {
-            // Border first, photo on top of it.
-            val o = extra(l.outlineBitmap(), m, lw, lh, frame, w, h, 0f, 0f)
-            Blend.over(o, it, w, h, Mode.NORMAL, 255); o.copyInto(it)
-        }
+        // Border first, photo on top of it.
+        val whole = if (l.outline > 0) extra(l.outlineBitmap(), m, lw, lh, frame, w, h, 0f, 0f).also { Blend.over(it, px, Mode.NORMAL, 255) } else px
         if (l.shadow > 0 && under != null) {
             val d = l.shadowDist / 100f * max(l.lw, l.lh) * l.scale * 0.14f * k
             val sh = extra(l.shadowBitmap(), m, lw, lh, frame, w, h, d * 0.7071f, d * 0.7071f)
             keepIn(sh, w, h, inPic)
-            Blend.over(under, sh, w, h, Mode.MULTIPLY, (l.shadow / 100f * 0.72f * l.opacity).toInt())
+            Blend.over(under, sh, Mode.MULTIPLY, (l.shadow / 100f * 0.72f * l.opacity).toInt())
         }
-        return px
+        return whole
     }
 
     /** Shadow and outline pictures are larger than the layer by PAD on every side. */
-    private fun extra(b: Bitmap, m: Matrix, lw: Float, lh: Float, frame: Bitmap, w: Int, h: Int, dx: Float, dy: Float): IntArray {
+    private fun extra(b: Bitmap, m: Matrix, lw: Float, lh: Float, frame: Bitmap, w: Int, h: Int, dx: Float, dy: Float): Px {
         frame.eraseColor(0)
         val c = Canvas(frame)
         val p = max(lw, lh) * LayerCache.PAD
         c.translate(dx, dy); c.concat(m)
         c.drawBitmap(b, null, RectF(-p, -p, lw + p, lh + p), Paint(Paint.FILTER_BITMAP_FLAG))
-        return IntArray(w * h).also { frame.getPixels(it, 0, w, 0, 0, w, h) }
+        return read(frame)
     }
 
     private fun maskPixels(mask: Bitmap, m: Matrix, lw: Float, lh: Float, scale: Float, frame: Bitmap, w: Int, h: Int): IntArray {
@@ -288,41 +291,57 @@ object Compositor {
         return IntArray(w * h).also { frame.getPixels(it, 0, w, 0, 0, w, h) }
     }
 
-    private fun mulAlpha(px: IntArray, mask: IntArray, w: Int, h: Int) = Par.rows(h) { a, b ->
-        for (i in a * w until b * w) {
-            val v = mask[i] and 255
-            if (v == 255) continue
-            val c = px[i]; val t = (c ushr 24) * v + 128
-            px[i] = (((t + (t shr 8)) shr 8) shl 24) or (c and 0xFFFFFF)
-        }
+    /** The frame as a working picture. A deep frame is read at its own depth. */
+    fun read(frame: Bitmap): Px {
+        val w = frame.width; val h = frame.height
+        if (frame.config != Bitmap.Config.RGBA_F16) return IntArray(w * h).let { frame.getPixels(it, 0, w, 0, 0, w, h); Px.of(it, w, h) }
+        val buf = java.nio.ByteBuffer.allocateDirect(frame.rowBytes * h).order(java.nio.ByteOrder.nativeOrder()); frame.copyPixelsToBuffer(buf); buf.rewind()
+        val q = buf.asShortBuffer(); val line = frame.rowBytes / 2; val o = Px(w, h)
+        Par.rows(h) { y0, y1 -> val t = ShortArray(w * 4); val d = q.duplicate()
+            for (y in y0 until y1) { d.position(y * line); d.get(t)
+                for (x in 0 until w) { val i = y * w + x; val a = Half.of(t[x * 4 + 3]); o.a[i] = a
+                    if (a > 0f) { o.r[i] = (Half.of(t[x * 4]) / a).coerceIn(0f, 1f); o.g[i] = (Half.of(t[x * 4 + 1]) / a).coerceIn(0f, 1f); o.b[i] = (Half.of(t[x * 4 + 2]) / a).coerceIn(0f, 1f) } } } }
+        return o
+    }
+
+    /** A working picture as a deep bitmap, 16 bits a channel. */
+    fun deep(p: Px): Bitmap {
+        val b = Bitmap.createBitmap(p.w, p.h, Bitmap.Config.RGBA_F16); val line = b.rowBytes / 2
+        val buf = java.nio.ByteBuffer.allocateDirect(b.rowBytes * p.h).order(java.nio.ByteOrder.nativeOrder()); val q = buf.asShortBuffer(); val t = ShortArray(p.w * 4)
+        for (y in 0 until p.h) { for (x in 0 until p.w) { val i = y * p.w + x; val a = p.a[i]; t[x * 4] = Half.to(p.r[i] * a); t[x * 4 + 1] = Half.to(p.g[i] * a); t[x * 4 + 2] = Half.to(p.b[i] * a); t[x * 4 + 3] = Half.to(a) }
+            q.position(y * line); q.put(t) }
+        buf.rewind(); b.copyPixelsFromBuffer(buf); return b
+    }
+
+    private fun mulAlpha(px: Px, mask: IntArray, w: Int, h: Int) = Par.rows(h) { a, b ->
+        for (i in a * w until b * w) { val v = mask[i] and 255; if (v != 255) px.a[i] *= Px.TO[v] }
     }
 
     /** Nothing may show outside the picture's own frame. */
-    private fun keepIn(px: IntArray, w: Int, h: Int, r: IntArray) {
+    private fun keepIn(px: Px, w: Int, h: Int, r: IntArray) {
         if (r[0] <= 0 && r[1] <= 0 && r[2] >= w && r[3] >= h) return
         for (y in 0 until h) {
-            if (y < r[1] || y >= r[3]) { java.util.Arrays.fill(px, y * w, y * w + w, 0); continue }
-            if (r[0] > 0) java.util.Arrays.fill(px, y * w, y * w + min(r[0], w), 0)
-            if (r[2] < w) java.util.Arrays.fill(px, y * w + max(r[2], 0), y * w + w, 0)
+            if (y < r[1] || y >= r[3]) { java.util.Arrays.fill(px.a, y * w, y * w + w, 0f); continue }
+            if (r[0] > 0) java.util.Arrays.fill(px.a, y * w, y * w + min(r[0], w), 0f)
+            if (r[2] < w) java.util.Arrays.fill(px.a, y * w + max(r[2], 0), y * w + w, 0f)
         }
     }
 
-    private fun adjust(acc: IntArray, l: PLayer, g: Grade?, place: Place, view: Matrix, k: Float, frame: Bitmap, w: Int, h: Int, low: Low, atop: Boolean) {
+    private fun adjust(acc: Px, l: PLayer, g: Grade?, place: Place, view: Matrix, k: Float, frame: Bitmap, w: Int, h: Int, low: Low, atop: Boolean) {
         if (g == null || g.isNeutral && l.mode == Mode.NORMAL) return
         val cover = l.cover()
-        if (cover == null && l.opacity == 255 && l.mode == Mode.NORMAL) { Develop.run(acc, w, h, g, low.by[l.id], place); return }
-        val t = acc.copyOf()
-        Develop.run(t, w, h, g, low.by[l.id], place)
+        if (cover == null && l.opacity == 255 && l.mode == Mode.NORMAL) { Develop.run(acc, g, low.by[l.id], place); return }
+        val t = acc.copy()
+        Develop.run(t, g, low.by[l.id], place)
         val m = cover?.let { maskPixels(it, Matrix(view).apply { preConcat(l.matrix()) }, l.lw.toFloat(), l.lh.toFloat(), k * l.scale, frame, w, h) }
         // The effect takes its strength from mask and opacity; the picture's own transparency stays.
         Par.rows(h) { a, b -> for (i in a * w until b * w) {
-            val v = if (m != null) m[i] and 255 else 255
-            t[i] = (v shl 24) or (t[i] and 0xFFFFFF)
+            t.a[i] = if (m != null) Px.TO[m[i] and 255] else 1f
         } }
-        Blend.over(acc, t, w, h, l.mode, l.opacity, atop = true)
+        Blend.over(acc, t, l.mode, l.opacity, atop = true)
     }
 
-    private fun fill(px: IntArray, w: Int, h: Int, f: Paintwork, r: IntArray, p: Place) {
+    private fun fill(px: Px, w: Int, h: Int, f: Paintwork, r: IntArray, p: Place) {
         val a = Math.toRadians(f.angle.toDouble())
         val dx = cos(a).toFloat(); val dy = sin(a).toFloat()
         val ar = p.aspect
@@ -334,14 +353,12 @@ object Compositor {
             for (y in max(y0, r[1]) until min(y1, r[3])) {
                 val v = (p.v0 + (y + 0.5f) * p.dv - 0.5f) * 2 * hy
                 for (x in max(0, r[0]) until min(w, r[2])) {
-                    if (f.style == Paintwork.SOLID) { px[y * w + x] = f.a; continue }
+                    val i = y * w + x
+                    if (f.style == Paintwork.SOLID) { px.a[i] = a0 / 255f; px.r[i] = r0 / 255f; px.g[i] = g0 / 255f; px.b[i] = b0 / 255f; continue }
                     val u = (p.u0 + (x + 0.5f) * p.du - 0.5f) * 2 * hx
                     var t = if (f.style == Paintwork.LINEAR) (u * dx + v * dy) / reach * 0.5f + 0.5f else sqrt((u * u + v * v) / (hx * hx + hy * hy))
                     t = t.coerceIn(0f, 1f)
-                    // A half-step of ordered noise keeps a long gradient smooth.
-                    val n = (((x xor y) and 3) * 4 + (y and 3)) / 16f
-                    px[y * w + x] = ((a0 + a1 * t + n).toInt().coerceIn(0, 255) shl 24) or ((r0 + r1 * t + n).toInt().coerceIn(0, 255) shl 16) or
-                        ((g0 + g1 * t + n).toInt().coerceIn(0, 255) shl 8) or (b0 + b1 * t + n).toInt().coerceIn(0, 255)
+                    px.a[i] = (a0 + a1 * t) / 255f; px.r[i] = (r0 + r1 * t) / 255f; px.g[i] = (g0 + g1 * t) / 255f; px.b[i] = (b0 + b1 * t) / 255f
                 }
             }
         }

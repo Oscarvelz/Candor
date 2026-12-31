@@ -172,6 +172,8 @@ class CurveView(ctx: Context, private val points: MutableList<Grade.Pt>, private
 class Tile(ctx: Context, val key: String, name: String, private val w: Int, private val h: Int) : View(ctx) {
     var picture: Bitmap? = null; set(v) { field = v; invalidate() }
     var chosen = false; set(v) { field = v; invalidate() }
+    /** A dot in the corner: this one is not like the others. */
+    var dot = false; set(v) { field = v; invalidate() }
     private val name = name
     private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val clip = Path()
@@ -186,6 +188,7 @@ class Tile(ctx: Context, val key: String, name: String, private val w: Int, priv
         picture?.let { b -> val s = max(w / b.width.toFloat(), h / b.height.toFloat()); val bw = b.width * s; val bh = b.height * s
             c.drawBitmap(b, null, RectF((w - bw) / 2, (h - bh) / 2, (w + bw) / 2, (h + bh) / 2), p) }
         c.restore()
+        if (dot) { p.style = Paint.Style.FILL; p.color = Pal.bgDeep; c.drawCircle(w - context.dpf(13f), context.dpf(13f), context.dpf(6.5f), p); p.color = Pal.accentBright; c.drawCircle(w - context.dpf(13f), context.dpf(13f), context.dpf(4f), p) }
         p.style = Paint.Style.STROKE; p.strokeWidth = context.dpf(if (chosen) 2f else 1f); p.color = if (chosen) Pal.accentBright else Pal.borderQuiet
         c.drawRoundRect(r, rad, rad, p); p.style = Paint.Style.FILL
         p.color = if (chosen) Pal.accentBright else Pal.textSecondary; p.textSize = resources.displayMetrics.scaledDensity * 10.5f; p.textAlign = Paint.Align.CENTER

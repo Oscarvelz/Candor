@@ -26,13 +26,14 @@ object Planes {
         // Columns in bands, so memory is read along rows.
         Par.rows(w, 32) { x0, x1 ->
             val n = x1 - x0
-            val s = FloatArray(n)
-            for (x in 0 until n) s[x] = tmp[x0 + x] * (r + 1)
-            for (y in 1..r) { val o = min(y, h - 1) * w + x0; for (x in 0 until n) s[x] += tmp[o + x] }
+            // Double, so the running sum holds no drift: strips that start at different rows agree.
+            val s = DoubleArray(n)
+            for (x in 0 until n) s[x] = tmp[x0 + x] * (r + 1.0)
+            for (y in 1..r) { val o = min(y, h - 1) * w + x0; for (x in 0 until n) s[x] += tmp[o + x].toDouble() }
             for (y in 0 until h) {
                 val o = y * w + x0
                 val add = min(y + r + 1, h - 1) * w + x0; val sub = max(y - r, 0) * w + x0
-                for (x in 0 until n) { dst[o + x] = s[x] * inv; s[x] += tmp[add + x] - tmp[sub + x] }
+                for (x in 0 until n) { dst[o + x] = (s[x] * inv).toFloat(); s[x] += tmp[add + x].toDouble() - tmp[sub + x] }
             }
         }
     }

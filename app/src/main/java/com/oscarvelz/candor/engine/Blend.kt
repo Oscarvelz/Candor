@@ -38,8 +38,6 @@ enum class Mode(val key: String, val label: String, val family: String) {
 }
 
 object Blend {
-    private val tables = arrayOfNulls<ByteArray>(Mode.values().size)
-
     /** Formula for one channel, backdrop b and source s in 0..1 (W3C compositing and the usual extensions). */
     fun channel(m: Mode, b: Float, s: Float): Float = when (m) {
         Mode.DARKEN -> min(b, s)
@@ -67,78 +65,73 @@ object Blend {
         else -> s
     }
 
-    /** Every pair of byte values, worked out once: any channel mode costs one read per channel. */
-    private fun table(m: Mode): ByteArray = tables[m.ordinal] ?: ByteArray(65536).also { t ->
-        for (b in 0..255) for (s in 0..255)
-            t[(b shl 8) or s] = (channel(m, b / 255f, s / 255f).coerceIn(0f, 1f) * 255f + 0.5f).toInt().toByte()
-        tables[m.ordinal] = t
+    private fun lum(r: Float, g: Float, b: Float) = r * 0.30f + g * 0.59f + b * 0.11f
+
+    /** [o] given the light [l], with its colour pulled in when it would leave 0..1. */
+    private fun setLum(o: FloatArray, l: Float) {
+        val d = l - lum(o[0], o[1], o[2])
+        for (c in 0..2) o[c] += d
+        val n = min(o[0], min(o[1], o[2])); val x = max(o[0], max(o[1], o[2]))
+        if (n < 0f) { val k = l / (l - n); for (c in 0..2) o[c] = l + (o[c] - l) * k }
+        if (x > 1f) { val k = (1f - l) / (x - l); for (c in 0..2) o[c] = l + (o[c] - l) * k }
     }
 
-    private fun lum(r: Int, g: Int, b: Int) = (r * 77 + g * 151 + b * 28) shr 8
+    private fun sat(r: Float, g: Float, b: Float) = max(r, max(g, b)) - min(r, min(g, b))
 
-    private fun setLum(r0: Int, g0: Int, b0: Int, l: Int): Int {
-        val d = l - lum(r0, g0, b0)
-        var r = r0 + d; var g = g0 + d; var b = b0 + d
-        val ll = lum(r, g, b); val n = min(r, min(g, b)); val x = max(r, max(g, b))
-        if (n < 0 && ll != n) { r = ll + (r - ll) * ll / (ll - n); g = ll + (g - ll) * ll / (ll - n); b = ll + (b - ll) * ll / (ll - n) }
-        if (x > 255 && x != ll) { r = ll + (r - ll) * (255 - ll) / (x - ll); g = ll + (g - ll) * (255 - ll) / (x - ll); b = ll + (b - ll) * (255 - ll) / (x - ll) }
-        return (r.coerceIn(0, 255) shl 16) or (g.coerceIn(0, 255) shl 8) or b.coerceIn(0, 255)
+    private fun setSat(o: FloatArray, s: Float) {
+        val n = min(o[0], min(o[1], o[2])); val d = max(o[0], max(o[1], o[2])) - n
+        for (c in 0..2) o[c] = if (d <= 0f) 0f else (o[c] - n) * s / d
     }
 
-    private fun sat(r: Int, g: Int, b: Int) = max(r, max(g, b)) - min(r, min(g, b))
-
-    private fun setSat(r: Int, g: Int, b: Int, s: Int): Int {
-        val n = min(r, min(g, b)); val x = max(r, max(g, b)); val d = x - n
-        if (d == 0) return 0
-        return ((r - n) * s / d shl 16) or ((g - n) * s / d shl 8) or ((b - n) * s / d)
+    /** The four colour modes work on the three channels together; the answer is left in [o]. */
+    private fun whole(m: Mode, br: Float, bg: Float, bb: Float, sr: Float, sg: Float, sb: Float, o: FloatArray) {
+        when (m) {
+            Mode.HUE -> { o[0] = sr; o[1] = sg; o[2] = sb; setSat(o, sat(br, bg, bb)); setLum(o, lum(br, bg, bb)) }
+            Mode.SATURATION -> { o[0] = br; o[1] = bg; o[2] = bb; setSat(o, sat(sr, sg, sb)); setLum(o, lum(br, bg, bb)) }
+            Mode.COLOR -> { o[0] = sr; o[1] = sg; o[2] = sb; setLum(o, lum(br, bg, bb)) }
+            else -> { o[0] = br; o[1] = bg; o[2] = bb; setLum(o, lum(sr, sg, sb)) }
+        }
     }
 
-    fun whole(m: Mode, br: Int, bg: Int, bb: Int, sr: Int, sg: Int, sb: Int): Int = when (m) {
-        Mode.HUE -> { val c = setSat(sr, sg, sb, sat(br, bg, bb)); setLum((c ushr 16) and 255, (c ushr 8) and 255, c and 255, lum(br, bg, bb)) }
-        Mode.SATURATION -> { val c = setSat(br, bg, bb, sat(sr, sg, sb)); setLum((c ushr 16) and 255, (c ushr 8) and 255, c and 255, lum(br, bg, bb)) }
-        Mode.COLOR -> setLum(sr, sg, sb, lum(br, bg, bb))
-        else -> setLum(br, bg, bb, lum(sr, sg, sb))
-    }
-
-    private fun d255(v: Int): Int { val t = v + 128; return (t + (t shr 8)) shr 8 }
+    private fun unit(v: Float) = if (v < 0f) 0f else if (v > 1f) 1f else v
 
     /**
-     * Lay [src] over [dst], both straight-alpha ARGB of the same size.
+     * Lay [src] over [dst], two working pictures of the same size.
      * With [atop] the source shows only where dst already has pixels: a clipped layer.
      */
-    fun over(dst: IntArray, src: IntArray, w: Int, h: Int, m: Mode, opacity: Int, atop: Boolean = false) {
+    fun over(dst: Px, src: Px, m: Mode, opacity: Int, atop: Boolean = false) {
         if (opacity <= 0) return
-        val t = if (m.byChannel && m != Mode.NORMAL) table(m) else null
-        Par.rows(h) { y0, y1 ->
+        val op = opacity / 255f; val w = dst.w
+        val R = dst.r; val G = dst.g; val B = dst.b; val A = dst.a
+        val normal = m == Mode.NORMAL; val each = m.byChannel
+        Par.rows(dst.h) { y0, y1 ->
+            val o = FloatArray(3)
             for (i in y0 * w until y1 * w) {
-                val s = src[i]
-                val sa = d255((s ushr 24) * opacity)
-                if (sa == 0) continue
-                val d = dst[i]
-                val da = d ushr 24
-                if (atop && da == 0) continue
-                val sr = (s ushr 16) and 255; val sg = (s ushr 8) and 255; val sb = s and 255
-                if (da == 0) { dst[i] = (sa shl 24) or (s and 0xFFFFFF); continue }
-                val dr = (d ushr 16) and 255; val dg = (d ushr 8) and 255; val db = d and 255
-                val r: Int; val g: Int; val b: Int
-                if (t != null) {
-                    r = t[(dr shl 8) or sr].toInt() and 255; g = t[(dg shl 8) or sg].toInt() and 255; b = t[(db shl 8) or sb].toInt() and 255
-                } else if (m == Mode.NORMAL) { r = sr; g = sg; b = sb }
-                else { val c = whole(m, dr, dg, db, sr, sg, sb); r = (c ushr 16) and 255; g = (c ushr 8) and 255; b = c and 255 }
-                if (da == 255 || atop) {
-                    val q = 255 - sa
-                    dst[i] = (da shl 24) or (d255(dr * q + r * sa) shl 16) or (d255(dg * q + g * sa) shl 8) or d255(db * q + b * sa)
+                val sa = src.a[i] * op
+                if (sa <= 0f) continue
+                val da = A[i]
+                if (atop && da == 0f) continue
+                val sr = src.r[i]; val sg = src.g[i]; val sb = src.b[i]
+                if (da == 0f) { R[i] = sr; G[i] = sg; B[i] = sb; A[i] = sa; continue }
+                val dr = R[i]; val dg = G[i]; val db = B[i]
+                val r: Float; val g: Float; val b: Float
+                if (normal) { r = sr; g = sg; b = sb }
+                else if (each) { r = unit(channel(m, dr, sr)); g = unit(channel(m, dg, sg)); b = unit(channel(m, db, sb)) }
+                else { whole(m, dr, dg, db, sr, sg, sb, o); r = unit(o[0]); g = unit(o[1]); b = unit(o[2]) }
+                if (da == 1f || atop) {
+                    R[i] = dr + (r - dr) * sa; G[i] = dg + (g - dg) * sa; B[i] = db + (b - db) * sa
                 } else {
                     // Where the backdrop is see-through the mode has nothing to work on: the plain colour shows.
-                    val oa = sa + da - d255(sa * da)
-                    val wb = da * (255 - sa); val wm = sa * da; val ws = sa * (255 - da)
-                    val z = oa * 255; val hf = z / 2
-                    val or = (dr * wb + r * wm + sr * ws + hf) / z
-                    val og = (dg * wb + g * wm + sg * ws + hf) / z
-                    val ob = (db * wb + b * wm + sb * ws + hf) / z
-                    dst[i] = (oa shl 24) or (min(or, 255) shl 16) or (min(og, 255) shl 8) or min(ob, 255)
+                    val oa = sa + da - sa * da
+                    val wb = da * (1f - sa) / oa; val wm = sa * da / oa; val ws = sa * (1f - da) / oa
+                    R[i] = dr * wb + r * wm + sr * ws; G[i] = dg * wb + g * wm + sg * ws; B[i] = db * wb + b * wm + sb * ws; A[i] = oa
                 }
             }
         }
+    }
+
+    /** The same over eight-bit pixels. */
+    fun over(dst: IntArray, src: IntArray, w: Int, h: Int, m: Mode, opacity: Int, atop: Boolean = false) {
+        val d = Px.of(dst, w, h); over(d, Px.of(src, w, h), m, opacity, atop); d.pack(dst)
     }
 }

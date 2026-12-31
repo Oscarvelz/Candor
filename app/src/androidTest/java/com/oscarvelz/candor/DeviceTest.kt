@@ -153,20 +153,86 @@ class DeviceTest {
         val dir = File(app.cacheDir, "h-test").apply { deleteRecursively(); mkdirs() }
         // Twelve pictures of about 1 MB: a budget of 5 MB forces the older steps to disk.
         val h = History(dir, 5_000_000L); val steps = (0 until 12).map { i -> asset("china.jpg").also { Canvas(it).drawColor(Color.argb(60, i * 20, 40, 200 - i * 10)) } }
-        fun st(i: Int) = EditorState(steps[i], null, emptyList(), emptyList(), -1)
+        fun st(i: Int) = EditorState(Ground(steps[i]), emptyList(), emptyList(), -1)
         val copies = steps.map { px(it) }
-        for (i in 0 until 11) { h.push(st(i)); h.trim(st(i + 1)) }
+        for (i in 0 until 11) { h.push(st(i), "Step $i"); h.trim(st(i + 1)) }
         val asleep = dir.listFiles()!!.size
         var now = st(11); for (i in 10 downTo 0) { now = h.undo(now)!!; assertArrayEquals("step $i", copies[i], px(now.base)) }
         assertFalse(h.canUndo); for (i in 1..11) { now = h.redo(now)!!; assertArrayEquals("redo $i", copies[i], px(now.base)) }
-        say("undo and redo over 11 steps: every pixel equal, $asleep steps had gone to disk"); assertTrue(asleep > 0); dir.deleteRecursively()
+        // Any line of the history, in any order.
+        for (i in listOf(3, 9, 0, 11, 5)) { now = h.go(i, now)!!; assertEquals(i, h.depth); assertArrayEquals("jump to $i", copies[i], px(now.base)) }
+        assertEquals("Step 4", h.list[5].label); assertEquals(12, h.list.size)
+        say("undo, redo and jumps over 11 steps: every pixel equal, $asleep steps had gone to disk"); assertTrue(asleep > 0); dir.deleteRecursively()
     }
 
     @Test fun b4_maskPaintingDoesNotTouchTheStepBefore() {
         val l = photo(asset("chelsea.png"), 200f, 200f, 1f); l.ownMask(); val h = History(File(app.cacheDir, "h2").apply { mkdirs() }, 1L shl 30)
-        val b = asset("china.jpg"); h.push(EditorState(b, null, listOf(l), emptyList(), 0)); val before = px(l.alphaMask!!)
-        Canvas(l.ownMask()).drawColor(Color.BLACK); val s = h.undo(EditorState(b, null, listOf(l), emptyList(), 0))!!
+        val b = Ground(asset("china.jpg")); h.push(EditorState(b, listOf(l), emptyList(), 0)); val before = px(l.alphaMask!!)
+        Canvas(l.ownMask()).drawColor(Color.BLACK); val s = h.undo(EditorState(b, listOf(l), emptyList(), 0))!!
         assertArrayEquals(before, px(s.layers[0].alphaMask!!))
+    }
+
+    private fun jpeg(name: String, b: Bitmap, q: Int = 95) = File(app.cacheDir, name).apply { FileOutputStream(this).use { b.compress(Bitmap.CompressFormat.JPEG, q, it) } }
+    private fun mean(a: Bitmap, b: Bitmap): Double { val x = px(a); val y = px(b); var s = 0L; for (i in x.indices) s += abs(Color.red(x[i]) - Color.red(y[i])) + abs(Color.green(x[i]) - Color.green(y[i])) + abs(Color.blue(x[i]) - Color.blue(y[i])); return s / (3.0 * x.size) }
+
+    /** Does the photo get worse when it is edited again and again? */
+    @Test fun b5_manyRoundsEqualOne() {
+        val file = jpeg("rounds.jpg", big(2400, 1600)); val id = "1700000000001"; val dir = File(Drafts.root(app), id).apply { deleteRecursively(); mkdirs() }; file.copyTo(File(dir, "source"))
+        fun frame(s: EditorState, c: Crop): EditorState { val m = android.graphics.Matrix(); s.ground.crop.matrix().invert(m); m.postConcat(c.matrix()); val l = s.layers.map { it.snap() }; val t = s.texts.toMutableList()
+            Frames.carry(m, s.ground.crop.w, s.ground.crop.h, c.w, c.h, l, t); return EditorState(Ground(s.ground.raw, c, s.ground.link), l, t, -1) }
+        val last = Grade.of(P.EXPOSURE to 14, P.CONTRAST to 18, P.SHADOWS to 30, P.SHARPEN to 25); val end = Crop(2400, 1600, 1, false, 3.4f, 120, 260, 1300, 1800)
+        // Ten evenings with the same photo: open the draft, move sliders, crop another way, save, close the app.
+        val rnd = java.util.Random(8)
+        for (round in 0 until 10) {
+            val sh = Shelf(dir, app); val h = History(File(app.cacheDir, "h-$round").apply { deleteRecursively(); mkdirs() }, 200_000_000L)
+            var s = if (round == 0) { val b = Photos.decode(app, Uri.fromFile(File(dir, "source")))!!; sh.knowSource(b); EditorState(Ground(b), listOf(adjust(b, Grade())), emptyList(), -1) }
+                else Drafts.open(app, Drafts.Draft(id, dir, 0), sh, h)!!.state
+            repeat(8) { k -> h.push(s, "Round $round, $k"); val g = if (round == 9 && k == 7) last.copy() else Grade.of(P.EXPOSURE to rnd.nextInt(100) - 50, P.CONTRAST to rnd.nextInt(100) - 50, P.SATURATION to rnd.nextInt(100) - 50)
+                s = EditorState(s.ground, s.layers.map { it.snap().apply { grade = g } }, s.texts, -1) }
+            h.push(s, "Crop"); s = frame(s, if (round == 9) end else Crop(2400, 1600, rnd.nextInt(4), rnd.nextBoolean(), rnd.nextFloat() * 20 - 10, 200, 200, 900, 900))
+            Drafts.save(sh, s, h, emptyList())
+        }
+        val sh = Shelf(dir, app); val h = History(File(app.cacheDir, "h-x").apply { mkdirs() }, 200_000_000L); val s = Drafts.open(app, Drafts.Draft(id, dir, 0), sh, h)!!.state
+        val many = Compositor.full(Scene(s.base, s.layers, s.texts))
+        val clean = Photos.decode(app, Uri.fromFile(file))!!; val one = Frames.render(clean, end)
+        val once = Compositor.full(Scene(one, listOf(adjust(one, last))))
+        var diff = 0; val x = px(many); val y = px(once); for (i in x.indices) if (x[i] != y[i]) diff++
+        say("10 rounds of opening, 80 slider moves, 10 crops and saving the draft: $diff of ${x.size} pixels differ from editing once; ${h.list.size} steps kept; draft folder ${dir.listFiles()!!.sumOf { it.length() } / 1000} KB for a ${file.length() / 1000} KB photo")
+        assertEquals(0, diff)
+        // The same ten rounds through a saved JPEG, for scale.
+        var j = clean; val losses = ArrayList<String>(); for (i in 1..10) { j = Photos.decode(app, Uri.fromFile(jpeg("again.jpg", Frames.render(j, Crop(j.width, j.height, 0, false, 0f, 1, 1, j.width - 2, j.height - 2)))))!!
+            if (i == 1 || i == 5 || i == 10) losses.add("$i: %.2f".format(mean(j, Frames.render(clean, Crop(2400, 1600, 0, false, 0f, i, i, 2400 - 2 * i, 1600 - 2 * i))))) }
+        say("the same photo saved as JPEG 95 and opened again, average error in levels after rounds ${losses.joinToString(", ")}")
+        Drafts.delete(Drafts.Draft(id, dir, 0))
+    }
+
+    @Test fun b6_historyAndVersionsSurviveClosing() {
+        val id = "1700000000002"; val dir = File(Drafts.root(app), id).apply { deleteRecursively(); mkdirs() }; val sh = Shelf(dir, app); val h = History(File(app.cacheDir, "h6").apply { mkdirs() }, 1L shl 30)
+        val b = asset("china.jpg"); val c = Imaging.copy(b).also { Canvas(it).drawRect(10f, 10f, 200f, 200f, Paint().apply { color = Color.GREEN }) }; val t = listOf(TLayer("Hola", .5f, .5f, .1f, Color.WHITE))
+        val s0 = EditorState(Ground(b), emptyList(), emptyList(), -1); val s1 = EditorState(Ground(b), stack(b), emptyList(), -1); val s2 = EditorState(Ground(c), s1.layers, t, -1)
+        val want = listOf(s0, s1, s2).map { px(Compositor.full(Scene(it.base, it.layers, it.texts))) }
+        h.push(s0, "Layers"); h.push(s1, "Remove"); val v = Drafts.Version("Before the text", 5L, sh.json(s1)); Drafts.save(sh, s2, h, listOf(v))
+        val back = h.undo(s2)!!; Drafts.save(sh, back, h, listOf(v))   // closed while one step back
+        val sh2 = Shelf(dir, app); val h2 = History(File(app.cacheDir, "h7").apply { mkdirs() }, 1L shl 30); val o = Drafts.open(app, Drafts.Draft(id, dir, 0), sh2, h2)!!
+        assertEquals(listOf("Opened", "Layers", "Remove"), h2.list.map { it.label }); assertEquals(1, h2.depth); assertTrue(h2.canRedo)
+        fun same(n: Int, s: EditorState) { val y = px(Compositor.full(Scene(s.base, s.layers, s.texts))); var w = 0; for (i in y.indices) w = max(w, off(want[n][i], y[i])); assertTrue("step $n differs by $w", w <= 1) }
+        same(1, o.state); var n = h2.redo(o.state)!!; same(2, n); n = h2.go(0, n)!!; same(0, n); assertEquals("Before the text", o.versions[0].name); same(1, sh2.state(o.versions[0].state))
+        say("history and versions after closing the app: 3 of 3 steps and the version look the same"); Drafts.delete(Drafts.Draft(id, dir, 0))
+    }
+
+    @Test fun b7_cropsComeBackAndToolsLandInTheFullPhoto() {
+        val b = big(900, 600); val p0 = px(b)
+        // Quarter turns, mirrors and cuts give back every pixel.
+        for (k in 0..3) for (f in listOf(false, true)) { val c = Crop(900, 600, k, f, 0f, 30, 40, 300, 200); val s = Frames.render(b, c); val m = c.matrix(); val inv = android.graphics.Matrix(); m.invert(inv)
+            for (q in listOf(0 to 0, 299 to 199, 120 to 7)) { val a = floatArrayOf(q.first + .5f, q.second + .5f); inv.mapPoints(a); assertEquals(b.getPixel(a[0].toInt(), a[1].toInt()), s.getPixel(q.first, q.second)) }
+            // A tool changes some pixels inside the frame: the full photo gets exactly those.
+            val after = Imaging.copy(s); for (x in 50 until 90) for (y in 60 until 80) after.setPixel(x, y, Color.MAGENTA)
+            val g = Frames.putBack(Ground(b, c), s, after); assertEquals(c, g.crop); assertArrayEquals(px(after), px(Frames.render(g.raw, c))); val p1 = px(g.raw); assertEquals(800, p1.indices.count { p1[it] != p0[it] }) }
+        // At an angle only the changed part is written back.
+        val c = Crop(900, 600, 0, false, 5f, 100, 80, 600, 400); val s = Frames.render(b, c); val after = Imaging.copy(s); Canvas(after).drawCircle(300f, 200f, 40f, Paint().apply { color = Color.CYAN })
+        val g = Frames.putBack(Ground(b, c), s, after); val p1 = px(g.raw); val n = p1.indices.count { p1[it] != p0[it] }; val r = Frames.render(g.raw, c)
+        assertTrue("changed $n", n in 4000..7000); assertEquals(Color.CYAN, r.getPixel(300, 200)); assertEquals(s.getPixel(20, 20), r.getPixel(20, 20))
+        say("tools inside a crop: exact for the 8 straight ways, at an angle only $n of ${p0.size} pixels of the full photo are touched")
     }
 
     // ---------- speed ----------
@@ -194,7 +260,7 @@ class DeviceTest {
         for (q in floatArrayOf(0.55f, 0.36f)) say("   the live frame while dragging at ${(q * 100).toInt()}% size: film look ${time(6) { s.layers[0].grade!![P.EXPOSURE] = (i++).toFloat(); Compositor.view(s, k * q, 0f, 0f, (1080 * q).toInt(), (810 * q).toInt()) }} ms, five layers ${time(6) { five.layers[4].cx += 5f; Compositor.view(five, k * q, 0f, 0f, (1080 * q).toInt(), (810 * q).toInt()) }} ms")
         // One undo step.
         val old = time { val c = Imaging.copy(b); FileOutputStream(File(app.cacheDir, "u.png")).use { c.compress(Bitmap.CompressFormat.PNG, 100, it) } }
-        val h = History(File(app.cacheDir, "h3").apply { mkdirs() }, 1L shl 30); val t = System.nanoTime(); h.push(EditorState(b, b, five.layers, emptyList(), 0)); val us = (System.nanoTime() - t) / 1000
+        val h = History(File(app.cacheDir, "h3").apply { mkdirs() }, 1L shl 30); val t = System.nanoTime(); h.push(EditorState(Ground(b), five.layers, emptyList(), 0)); val us = (System.nanoTime() - t) / 1000
         say("one undo step on 12 MP: 1.4.0 $old ms (copy + PNG, one photo, no layers), now ${us / 1000f} ms")
         // Filling a mark.
         val mask = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888); Canvas(mask).drawCircle(2900f, 1500f, 90f, Paint().apply { color = Color.WHITE })
@@ -275,9 +341,9 @@ class DeviceTest {
         val end = SystemClock.elapsedRealtime() + 15_000; while (!a.hasWindowFocus() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(100)
         if (!a.hasWindowFocus()) { shot("covered"); fail("another window covers the app") } } as T }
     private fun until(what: String, ms: Long = 60_000, f: () -> Boolean) { val end = SystemClock.elapsedRealtime() + ms; while (SystemClock.elapsedRealtime() < end) { var ok = false; ui { ok = f() }; if (ok) return; SystemClock.sleep(60) }; shot("stuck"); fail("waited too long for $what") }
-    private fun find(v: View, text: String): View? { if (v.visibility != View.VISIBLE) return null
-        if ((v is TextView && v.text.toString() == text) || v.contentDescription?.toString() == text) return v
-        if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i), text)?.let { return it }; return null }
+    private fun find(v: View, text: String, start: Boolean = false): View? { if (v.visibility != View.VISIBLE) return null
+        if ((v is TextView && (v.text.toString() == text || (start && v.text.startsWith(text)))) || v.contentDescription?.toString() == text) return v
+        if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i), text, start)?.let { return it }; return null }
     private fun press(a: Activity, text: String) { until("button $text") { find(a.window.decorView, text) != null }
         ui { var v: View? = find(a.window.decorView, text); while (v != null && !v.isClickable) v = v.parent as? View; v!!.performClick() }; ins.waitForIdleSync() }
     private fun at(v: View): IntArray { val p = IntArray(2); ui { v.getLocationOnScreen(p) }; return p }
@@ -298,6 +364,10 @@ class DeviceTest {
         val p = at(v); val x = p[0] + v.width * 0.6f; drag(x, p[1] + v.height / 2f, x + v.width * part, p[1] + v.height / 2f) }
 
     private fun editor(img: String, tool: String): EditorActivity { val a = open(EditorActivity::class.java) { putExtra(EditorActivity.EXTRA_URI, assetUri(img)); putExtra(EditorActivity.EXTRA_TOOL, tool) }; settle(a); return a }
+    /** What a person sees at once: things to touch, and how much of the screen is photo. */
+    private fun count(a: Activity, name: String, photo: View?) { var n = 0; val s = android.graphics.Rect(); val names = ArrayList<String>()
+        fun f(v: View) { if (!v.isShown) return; if ((v.isClickable || v is Slide) && v.getGlobalVisibleRect(s) && s.width() > 12 && s.height() > 12) { n++; names.add((v.contentDescription ?: (v as? TextView)?.text ?: "").toString().take(14)) }; if (v is ViewGroup) for (i in 0 until v.childCount) f(v.getChildAt(i)) }
+        ins.waitForIdleSync(); ui { f(a.window.decorView); val w = a.window.decorView; say("controls on ${name}: $n; photo area ${photo?.let { it.width * 100 * it.height / (w.width * w.height) } ?: 0}% [${names.joinToString("|")}]") } }
     private fun settle(a: EditorActivity) { until("the editor") { a.view.image != null && a.view.isSettled }; SystemClock.sleep(250); until("the editor") { a.view.isSettled } }
 
     @Test fun e1_home() { models(); val a = open(MainActivity::class.java) {}; shot("01-home"); ui { a.finish() }
@@ -315,7 +385,11 @@ class DeviceTest {
         press(a, "Undo"); settle(a); ui { assertEquals(1, a.view.pLayers.size) }; press(a, "Undo"); settle(a); ui { assertEquals(255, a.view.pLayers[0].opacity) }; press(a, "Undo"); settle(a); ui { assertEquals(0, a.view.pLayers.size) }
         press(a, "Redo"); settle(a); ui { assertEquals("tealgold", a.view.pLayers[0].lookId) }
         val p = at(a.view); pinch(p[0] + a.view.width / 2f, p[1] + a.view.height / 2f, 90f, 330f); settle(a); shot("11-zoomed"); var z = 0f; ui { z = a.view.zoom }; say("pinch zoom reached ${"%.1f".format(z)}x"); assertTrue(z > 2f)
-        press(a, "Save"); shot("12-save"); ui { a.finish() }
+        count(a, "Looks", a.view)
+        ui { a.selectTool("adjust") }; count(a, "Adjust", a.view)
+        press(a, "History"); shot("12-history"); count(a, "History", a.view); press(a, "Opened"); settle(a); ui { assertEquals(0, a.view.pLayers.size) }; press(a, "Shadows"); settle(a); ui { assertEquals(2, a.view.pLayers.size) }
+        press(a, "Save"); until("the file size") { find(a.window.decorView, "The file will be", true) != null }; shot("13-save"); count(a, "Save", a.view); press(a, "More"); SystemClock.sleep(600); shot("14-save-more"); count(a, "Save, more", a.view)
+        press(a, "White"); SystemClock.sleep(900); ui { a.finish() }
     }
 
     @Test fun e3_layers() {
@@ -332,7 +406,9 @@ class DeviceTest {
         press(a, "Place"); shot("25-place"); press(a, "Undo"); press(a, "Undo"); settle(a); ui { assertEquals(0, v.pLayers[0].shadow) }
         // Crop with layers on: nothing may shift against the photo.
         press(a, "Crop"); settle(a); shot("26-crop"); ui { v.frameTo(1f); v.cropAngle = 6f }; SystemClock.sleep(200); shot("27-straighten")
-        press(a, "Apply crop"); settle(a); shot("28-cropped"); ui { assertEquals(v.image!!.width, v.image!!.height); assertEquals(6f, v.pLayers[0].rotation, 0.1f) }
+        count(a, "Crop", v); press(a, "Apply crop"); settle(a); shot("28-cropped"); ui { assertEquals(v.image!!.width, v.image!!.height); assertEquals(6f, v.pLayers[0].rotation, 0.1f) }
+        // The crop tool opens on the whole photo again, with the frame where it was.
+        press(a, "Crop"); until("the whole photo") { v.image!!.width > v.image!!.height }; settle(a); shot("28-crop-again"); ui { assertEquals(640, v.image!!.width); assertEquals(6f, v.cropAngle, 0.05f) }; press(a, "Layers"); settle(a); ui { assertEquals(v.image!!.width, v.image!!.height) }; count(a, "Layers", v)
         press(a, "Text"); ui { v.layers.add(TLayer("Beijing", 0.5f, 0.85f, 0.13f, Color.WHITE, 2)); v.selectedLayer = 0 }; ui { a.selectTool("text") }; settle(a); shot("29-text"); ui { a.finish() }
     }
 
@@ -389,17 +465,51 @@ class DeviceTest {
         val u = listOf("china.jpg", "flower.jpg", "coffee.png", "chelsea.png").map { assetUri(it) }; val all = (0 until 12).map { u[it % 4] }
         val a = open(BatchActivity::class.java) { putExtra(BatchActivity.EXTRA_URIS, all.toTypedArray()) }; until("the batch") { find(a.window.decorView, "12 photos") != null }; SystemClock.sleep(2500); shot("50-batch")
         press(a, "Harbor 400"); SystemClock.sleep(3500); shot("51-batch-look"); press(a, "Shape"); press(a, "4:5"); SystemClock.sleep(2500); shot("52-batch-shape")
+        // One photo of the batch goes its own way: another look, another file.
+        press(a, "2"); press(a, "Look"); press(a, "Silver"); press(a, "File"); press(a, "PNG"); SystemClock.sleep(1500); shot("52-batch-one"); count(a, "Batch, one photo", null); press(a, "2"); count(a, "Batch", null)
+        ui { assertEquals(Photos.Format.JPEG, a.plan.format) }
         fun count(): Int = app.contentResolver.query(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf("_id"), "_display_name LIKE 'Candor_%'", null, null)!!.use { it.count }
         val n0 = count(); val t = SystemClock.elapsedRealtime(); press(a, "Save all"); val end = t + 120_000; while (count() < n0 + 12 && SystemClock.elapsedRealtime() < end) SystemClock.sleep(200)
-        val got = count() - n0; say("batch: $got of 12 photos saved in ${SystemClock.elapsedRealtime() - t} ms (640 px test photos)"); SystemClock.sleep(800); shot("53-batch-saved"); assertEquals(12, got); ui { a.finish() }
+        val got = count() - n0; say("batch: $got of 12 photos saved in ${SystemClock.elapsedRealtime() - t} ms (640 px test photos)"); SystemClock.sleep(800); shot("53-batch-saved"); assertEquals(12, got)
+        app.contentResolver.query(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf("_display_name"), "_display_name LIKE 'Candor_%'", null, "_id DESC")!!.use { c -> val n = (0 until 12).map { c.moveToNext(); c.getString(0) }; assertEquals(n.toString(), 1, n.count { it.endsWith("_002.png") }); assertEquals(11, n.count { it.endsWith(".jpg") }) }; ui { a.finish() }
     }
 
     @Test fun e8_exportIsWhatWasEdited() {
-        val b = asset("coffee.png"); val s = Scene(b, stack(b)); val f = Compositor.full(s); val uri = Photos.save(app, f, "Candor_test_${System.currentTimeMillis()}", Photos.Format.PNG)!!
+        val b = asset("coffee.png"); val s = Scene(b, stack(b)); val f = Compositor.full(s); val uri = Photos.save(app, f, "Candor_test_${System.currentTimeMillis()}", Photos.Format.PNG)!!.uri
         val back = Photos.decode(app, uri)!!; assertTrue("the saved PNG differs from the edit", back.sameAs(f) || px(back).contentEquals(px(f))); app.contentResolver.delete(uri, null, null)
         // Rotated camera files come in upright.
         val m = Photos.orientation(android.media.ExifInterface.ORIENTATION_ROTATE_90); val p = floatArrayOf(1f, 0f); m.mapPoints(p); assertEquals(0f, p[0], 1e-3f); assertEquals(1f, p[1], 1e-3f)
-        val l = Photos.decode(app, Uri.fromFile(File(app.cacheDir, "wide.jpg").apply { FileOutputStream(this).use { big(6000, 3000).compress(Bitmap.CompressFormat.JPEG, 90, it) } }))!!
-        say("a 6000x3000 photo opens at ${l.width}x${l.height}"); assertEquals(4096, l.width)
+        val l = Photos.decode(app, Uri.fromFile(jpeg("wide.jpg", big(6000, 3000), 90)))!!; val most = Photos.limit(app)
+        say("a 6000x3000 photo opens at ${l.width}x${l.height}; this machine's limit is ${most / 1_000_000} megapixels (until 1.4.0: 4096x2048)")
+        assertTrue(l.width.toLong() * l.height > minOf(18_000_000L, most) * 0.99)
+    }
+
+    @Test fun f1_exportChoices() {
+        val src = jpeg("camera.jpg", big(1500, 1000)); android.media.ExifInterface(src.absolutePath).apply { setAttribute("Make", "TestCam"); setAttribute("Model", "T-1"); setAttribute("FNumber", "2.8"); setAttribute("DateTimeOriginal", "2026:01:02 03:04:05"); setAttribute("Orientation", "6")
+            setAttribute("GPSLatitude", "12/1,8/1,0/1"); setAttribute("GPSLatitudeRef", "N"); setAttribute("GPSLongitude", "86/1,15/1,0/1"); setAttribute("GPSLongitudeRef", "W"); saveAttributes() }
+        val b = Photos.decode(app, Uri.fromFile(src))!!; assertEquals(1000, b.width); assertTrue(Photos.hasDetails(app, Uri.fromFile(src)))
+        val made = ArrayList<Uri>()
+        for (f in Photos.Format.values()) for (d in listOf(Out.KEEP, Out.NO_PLACE, Out.NONE)) { val o = Out(f, 1080, 90, d); val r = Exports.finish(b, o); assertEquals(1080, r.height); assertEquals(720, r.width)
+            val said = Exports.bytes(r, o); val u = Photos.save(app, r, "Candor_x_${System.nanoTime()}", f, 90, if (d == Out.NONE) null else Photos.Details(Uri.fromFile(src), d == Out.KEEP))!!; made.add(u.uri)
+            val t = File(app.cacheDir, "back"); app.contentResolver.openInputStream(u.uri)!!.use { i -> t.outputStream().use { i.copyTo(it) } }; val e = android.media.ExifInterface(t.absolutePath)
+            say("export ${f.label}, details ${listOf("kept", "without the place", "removed")[d]}: said $said bytes before saving, file ${t.length()}; camera ${e.getAttribute("Model")}, place ${e.getAttribute("GPSLatitude") != null}, details written ${u.details}")
+            assertTrue("size", abs(t.length() - said) < 3000); if (d == Out.NONE) assertNull(e.getAttribute("Model"))
+            if (d != Out.KEEP) assertNull(e.getAttribute("GPSLatitude"))
+            if (d != Out.NONE && f == Photos.Format.JPEG) { assertEquals("T-1", e.getAttribute("Model")); assertEquals(d == Out.KEEP, e.getAttribute("GPSLatitude") != null) }
+            assertEquals("upright once, not twice", 720, Photos.decode(app, u.uri)!!.width) }
+        made.forEach { app.contentResolver.delete(it, null, null) }
+        // The size said for each quality is the size of a real file.
+        say("sizes at full size, ${b.width}x${b.height}: " + listOf(60, 80, 90, 95, 100).joinToString(", ") { q -> "JPEG $q ${Exports.words(Exports.bytes(b, Out(Photos.Format.JPEG, 0, q)))}" } + ", PNG ${Exports.words(Exports.bytes(b, Out(Photos.Format.PNG)))}, WebP 90 ${Exports.words(Exports.bytes(b, Out(Photos.Format.WEBP, 0, 90)))}")
+        val w = Exports.finish(b, Out(Photos.Format.PNG, 1080, 95, Out.KEEP, 1, 6, "Candor test")); assertEquals(Color.WHITE, w.getPixel(5, 5)); assertEquals(1080, w.height); keep(w, "export-border-signature")
+        // Color detail in JPEG: thin red and blue lines.
+        val c = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888); for (y in 0 until 400) for (x in 0 until 400) c.setPixel(x, y, if (x % 2 == 0) Color.rgb(200, 60, 60) else Color.rgb(60, 60, 200))
+        for (q in listOf(95, 100)) say("JPEG $q on one-pixel red and blue lines, average error ${"%.1f".format(mean(c, BitmapFactory.decodeFile(jpeg("lines.jpg", c, q).absolutePath)))} levels")
+    }
+
+    @Test fun f2_ownExportLeadsBackToItsDraft() {
+        val id = "1700000000003"; val dir = File(Drafts.root(app), id).apply { deleteRecursively(); mkdirs() }; val b = asset("china.jpg"); val sh = Shelf(dir, app)
+        Drafts.save(sh, EditorState(Ground(b), emptyList(), emptyList(), -1), History(File(app.cacheDir, "h8").apply { mkdirs() }, 1L shl 30), emptyList())
+        val r = Photos.save(app, b, "Candor_own_${System.currentTimeMillis()}", Photos.Format.JPEG)!!; assertNull(Drafts.ofExport(app, r.uri)); Drafts.noteExport(dir, r.bytes, r.sha)
+        assertEquals(id, Drafts.ofExport(app, r.uri)!!.id); assertNull(Drafts.ofExport(app, Uri.parse(assetUri("flower.jpg")))); app.contentResolver.delete(r.uri, null, null); Drafts.delete(Drafts.Draft(id, dir, 0))
     }
 }

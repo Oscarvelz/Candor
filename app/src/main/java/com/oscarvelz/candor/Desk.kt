@@ -112,14 +112,17 @@ abstract class Desk : Activity() {
     protected fun sayProgress(s: String) = runOnUiThread { if (!stopped) progressLabel.text = s }
     protected fun hideProgress() { progressWrap.visibility = View.GONE }
 
+    private var jobs = 0
+
     /** Run off the UI thread under the scrim. A failure is told in full, with [onFail] to put things back. */
     protected fun runWork(label: String, canStop: Boolean = false, onFail: () -> Unit = {}, block: () -> Unit) {
-        showProgress(label, canStop)
+        showProgress(label, canStop); jobs++
         quietly {
             var bad: Throwable? = null
             try { block() } catch (e: Throwable) { bad = e }
             runOnUiThread {
-                hideProgress()
+                // One piece of work may have started the next: the scrim stays until the last is done.
+                if (--jobs == 0) hideProgress()
                 bad?.let { e ->
                     onFail()
                     if (!isFinishing) AlertDialog.Builder(this).setTitle("$label failed")

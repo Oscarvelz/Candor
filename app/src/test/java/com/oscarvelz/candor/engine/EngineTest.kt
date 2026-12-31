@@ -105,7 +105,7 @@ class EngineTest {
         // Running sums start at a different row in each strip, so a rare pixel rounds the other way
         // (measured: spread evenly over all rows). A seam would be a row where many differ at once.
         val worstRow = (0 until h).maxOf { r -> (0 until w).count { out[r * w + it] != whole[r * w + it] } }
-        assertTrue("$many pixels differ, by up to $diff, $worstRow in one row", diff <= 4 && many < w * h / 1000 && worstRow < w / 50)
+        assertTrue("$many pixels differ, by up to $diff, $worstRow in one row", diff <= 1 && many < w * h / 1000 && worstRow < w / 50)
     }
 
     @Test fun shadowsLiftDarkAndLeaveBright() {
@@ -142,16 +142,59 @@ class EngineTest {
         println("${Looks.all.size} looks, all different")
     }
 
+    @Test fun anUneditedPixelReturnsExactly() {
+        // All 16.7 million colours, through the working picture and back.
+        val row = IntArray(65536)
+        for (hi in 0..255) { for (i in row.indices) row[i] = (255 shl 24) or (hi shl 16) or i; val o = Px.of(row, 256, 256).pack(y0 = hi); assertTrue("colour block $hi", o.contentEquals(row)) }
+        val clear = IntArray(256 * 256) { ((it ushr 8) shl 24) or ((it and 255) * 0x010101) }; assertTrue(Px.of(clear, 256, 256).pack().contentEquals(clear))
+    }
+
+    @Test fun straighteningAndSizingKeepDetail() {
+        // Turned 7 degrees and back in one go each: compare with the plain filter 1.4.0 used.
+        val w = 300; val h = 300; val src = scene(w, h); val s = Px.of(src, w, h)
+        fun turn(p: Px, deg: Double, plain: Boolean): Px { val c = Math.cos(Math.toRadians(deg)).toFloat(); val k = Math.sin(Math.toRadians(deg)).toFloat(); val o = Px(w, h)
+            val m = floatArrayOf(c, -k, 150f - 150f * c + 150f * k, k, c, 150f - 150f * k - 150f * c)
+            if (!plain) Warp.cubic(p, 0, 0, w, h, m, o, 0, 0) else for (y in 0 until h) for (x in 0 until w) { val u = m[0] * (x + .5f) + m[1] * (y + .5f) + m[2] - .5f; val v = m[3] * (x + .5f) + m[4] * (y + .5f) + m[5] - .5f
+                val a = Math.floor(u.toDouble()).toInt().coerceIn(0, w - 2); val b = Math.floor(v.toDouble()).toInt().coerceIn(0, h - 2); val fx = (u - a).coerceIn(0f, 1f); val fy = (v - b).coerceIn(0f, 1f); val i = y * w + x; o.a[i] = 1f
+                for ((q, z) in listOf(p.r to o.r, p.g to o.g, p.b to o.b)) z[i] = (q[b * w + a] * (1 - fx) + q[b * w + a + 1] * fx) * (1 - fy) + (q[(b + 1) * w + a] * (1 - fx) + q[(b + 1) * w + a + 1] * fx) * fy }
+            return o }
+        fun off(o: Px): Double { var e = 0.0; var n = 0; for (y in 60 until 240) for (x in 60 until 240) { val i = y * w + x; e += abs(o.g[i] - s.g[i]); n++ }; return e / n * 255 }
+        val plain = off(turn(turn(s, 7.0, true), -7.0, true)); val now = off(turn(turn(s, 7.0, false), -7.0, false)); println("turned 7 degrees and back: off by ${"%.2f".format(plain)} levels with the plain filter, ${"%.2f".format(now)} now")
+        assertTrue(now < plain * 0.8)
+        val same = Px(w, h); Warp.cubic(s, 0, 0, w, h, floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f), same, 0, 0); assertTrue("no turn, no change", same.pack().contentEquals(src))
+        // A pattern finer than the small size can hold must average to grey, not shimmer.
+        val fine = IntArray(800 * 600) { val v = if ((it % 800 + it / 800) % 2 == 0) 0 else 255; rgb(v, v, v) }; val f = Px.of(fine, 800, 600); var lo = 1f; var hi = 0f; var got = 0
+        Warp.resize(800, 600, 200, 150, { a, b -> Px.of(fine.copyOfRange(a * 800, b * 800), 800, b - a) }) { p, _ -> got += p.h; for (y in 0 until p.h) for (x in 4 until 196) { lo = min(lo, p.g[y * 200 + x]); hi = max(hi, p.g[y * 200 + x]) } }
+        assertEquals(150, got); assertTrue("$lo to $hi", lo > 0.45f && hi < 0.55f)
+    }
+
+    @Test fun halfFloatsGoThereAndBack() {
+        for (h in 0..0x7BFF) assertEquals(h, Half.to(Half.of(h.toShort())).toInt())
+        assertEquals(0.5f, Half.of(Half.to(0.5f)), 0f); assertEquals(0.123f, Half.of(Half.to(0.123f)), 0.0001f); assertEquals(-2f, Half.of(Half.to(-2f)), 0f)
+    }
+
+    @Test fun manyEditsLoseNothingOnTheWay() {
+        // Six steps that undo each other. In eight bits each one rounds; in the working picture none does.
+        val w = 1024; val h = 32; val src = IntArray(w * h) { val v = 60 + (it % w) / 8; rgb(v, v, v) }
+        val there = listOf(Grade.Pt(0f, 0f), Grade.Pt(1f, 0.35f)); val stretch = listOf(Grade.Pt(0f, 0f), Grade.Pt(0.35f, 1f))
+        val down = Grade().apply { curves[0] = there }; val up = Grade().apply { curves[0] = stretch }
+        val eight = src.copyOf(); val full = Px.of(src, w, h)
+        repeat(3) { for (g in listOf(down, up)) { Develop.run(eight, w, h, g, null, place(w, h)); Develop.run(full, g, null, place(w, h)) } }
+        val out = full.pack(); fun off(p: IntArray) = p.indices.sumOf { abs(ch(p[it], 1) - ch(src[it], 1)).toDouble() } / p.size
+        val a = off(eight); val b = off(out); println("six edits that cancel out: off by ${"%.3f".format(a)} levels when rounded each time, ${"%.3f".format(b)} now")
+        assertTrue(b < 0.12 && a > b * 4)
+    }
+
     // ---------- blend ----------
 
     @Test fun blendModesMatchTheirFormula() {
         val vals = intArrayOf(0, 1, 40, 64, 127, 128, 191, 200, 254, 255); var n = 0
         for (m in Mode.values().filter { it.byChannel }) for (b in vals) for (s in vals) {
-            val d = intArrayOf(rgb(b, b, b)); Blend.over(d, intArrayOf(rgb(s, s, s)), 1, 1, m, 255)
-            assertEquals("${m.label} $b $s", Blend.channel(m, b / 255f, s / 255f).coerceIn(0f, 1f) * 255f, ch(d[0], 1).toFloat(), 0.51f); n++
+            val d = Px.of(intArrayOf(rgb(b, b, b)), 1, 1); Blend.over(d, Px.of(intArrayOf(rgb(s, s, s)), 1, 1), m, 255)
+            assertEquals("${m.label} $b $s", Blend.channel(m, b / 255f, s / 255f).coerceIn(0f, 1f), d.g[0], 1e-5f); n++
         }
         // Known values from the W3C compositing formulas.
-        fun one(m: Mode, b: Int, s: Int): Int { val d = intArrayOf(rgb(b, b, b)); Blend.over(d, intArrayOf(rgb(s, s, s)), 1, 1, m, 255); return ch(d[0], 0) }
+        fun one(m: Mode, b: Int, s: Int): Int { val d = Px.of(intArrayOf(rgb(b, b, b)), 1, 1); Blend.over(d, Px.of(intArrayOf(rgb(s, s, s)), 1, 1), m, 255); return Math.round(d.r[0] * 255) }
         assertEquals(50, one(Mode.MULTIPLY, 100, 128)); assertEquals(178, one(Mode.SCREEN, 100, 128)); assertEquals(255, one(Mode.ADD, 200, 200)); assertEquals(60, one(Mode.DIFFERENCE, 100, 160))
         println("$n blend pairs checked")
     }

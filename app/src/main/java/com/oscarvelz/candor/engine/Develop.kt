@@ -94,22 +94,30 @@ object Develop {
     private fun texR(p: Place) = max(1.2f, p.side / 900f) * p.scale
     private fun noiseR(p: Place): Int = max(1, Math.round(max(1.5f, p.side / 1600f) * p.scale))
 
-    /** The whole recipe over a block of straight-alpha ARGB pixels, in place. */
-    fun run(px: IntArray, w: Int, h: Int, g: Grade, s: Surround?, p: Place) {
+    /** The whole recipe over a block of the working picture, in place. */
+    fun run(px: Px, g: Grade, s: Surround?, p: Place) {
         if (g.isNeutral) return
+        val w = px.w; val h = px.h
         if (g.hasFine) fine(px, w, h, g, p)
         if (s != null && g.hasLocal) local(px, w, h, g, s, p)
-        if (g.hasColor) { val lut = Lut.of(g); Par.rows(h) { a, b -> lut.apply(px, w, a, b) } }
+        if (g.hasColor) { val lut = Lut.of(g); Par.rows(h) { a, b -> lut.apply(px, a, b) } }
         if (s != null && (s.glow != null || s.hal != null)) light(px, w, h, g, s, p)
         if (g.hasFinish) finish(px, w, h, g, p)
     }
 
+    /** The same over eight-bit pixels, for small pictures. */
+    fun run(px: IntArray, w: Int, h: Int, g: Grade, s: Surround?, p: Place) {
+        if (g.isNeutral) return
+        val f = Px.of(px, w, h); run(f, g, s, p); f.pack(px, Math.round(p.v0 / p.dv))
+    }
+
     // ---------- noise, texture, sharpness ----------
 
-    private fun fine(px: IntArray, w: Int, h: Int, g: Grade, p: Place) {
+    private fun fine(px: Px, w: Int, h: Int, g: Grade, p: Place) {
+        val R = px.r; val G = px.g; val B = px.b
         val n = w * h
         val y = FloatArray(n)
-        Par.rows(h) { a, b -> for (i in a * w until b * w) y[i] = Planes.luma(px[i]) }
+        Par.rows(h) { a, b -> for (i in a * w until b * w) y[i] = R[i] * 0.299f + G[i] * 0.587f + B[i] * 0.114f }
         val out = y.copyOf()
         val nz = g[P.DENOISE] / 100f
         // Below this scale the grain of the file is already averaged away on screen.
@@ -121,8 +129,7 @@ object Develop {
             // Colour speckle goes first and hardest: the eye misses it least.
             val k = min(1f, nz * 1.8f)
             val cr = FloatArray(n); val cb = FloatArray(n)
-            Par.rows(h) { a, b -> for (i in a * w until b * w) { val c = px[i]
-                cr[i] = ((c ushr 16) and 255) / 255f - y[i]; cb[i] = (c and 255) / 255f - y[i] } }
+            Par.rows(h) { a, b -> for (i in a * w until b * w) { cr[i] = R[i] - y[i]; cb[i] = B[i] - y[i] } }
             val (ra, rb) = Planes.guided(y, cr, w, h, r * 2, 0.0008f)
             val (ba, bb) = Planes.guided(y, cb, w, h, r * 2, 0.0008f)
             Par.rows(h) { a, b -> for (i in a * w until b * w) {
@@ -130,7 +137,7 @@ object Develop {
                 val bb2 = cb[i] + (ba[i] * y[i] + bb[i] - cb[i]) * k
                 val l = y[i]
                 val gg = (-0.299f * rr - 0.114f * bb2) / 0.587f
-                px[i] = pack(px[i], (l + rr) * 255f, (l + gg) * 255f, (l + bb2) * 255f)
+                R[i] = unit(l + rr); G[i] = unit(l + gg); B[i] = unit(l + bb2)
             } }
         }
         val tex = g[P.TEXTURE] / 100f
@@ -155,20 +162,17 @@ object Develop {
             } }
         }
         Par.rows(h) { a, b -> for (i in a * w until b * w) {
-            val d = (out[i] - y[i]) * 255f
-            if (d != 0f) { val c = px[i]
-                px[i] = pack(c, ((c ushr 16) and 255) + d, ((c ushr 8) and 255) + d, (c and 255) + d) }
+            val d = out[i] - y[i]
+            if (d != 0f) { R[i] = unit(R[i] + d); G[i] = unit(G[i] + d); B[i] = unit(B[i] + d) }
         } }
     }
 
-    private fun pack(c: Int, r: Float, g: Float, b: Float): Int =
-        (c and 0xFF000000.toInt()) or (clip(r) shl 16) or (clip(g) shl 8) or clip(b)
-
-    private fun clip(v: Float): Int { val i = (v + 0.5f).toInt(); return if (i < 0 || v < 0f) 0 else if (i > 255) 255 else i }
+    private fun unit(v: Float): Float = if (v < 0f) 0f else if (v > 1f) 1f else v
 
     // ---------- shadows, highlights, clarity, haze ----------
 
-    private fun local(px: IntArray, w: Int, h: Int, g: Grade, s: Surround, p: Place) {
+    private fun local(px: Px, w: Int, h: Int, g: Grade, s: Surround, p: Place) {
+        val R = px.r; val G = px.g; val B = px.b; val A = px.a
         val sh = g[P.SHADOWS] / 100f; val hi = g[P.HIGHLIGHTS] / 100f
         val cl = g[P.CLARITY] / 100f; val dh = g[P.DEHAZE] / 100f
         if (sh == 0f && hi == 0f && cl == 0f && dh == 0f) return
@@ -184,10 +188,9 @@ object Develop {
                 if (dh != 0f) Planes.line(haze!!, s.w, s.h, v, lh)
                 var i = yy * w
                 for (x in 0 until w) {
-                    val c = px[i]
-                    if (c ushr 24 == 0) { i++; continue }
+                    if (A[i] == 0f) { i++; continue }
                     val j = at[x]; val f = fr[x]
-                    var r = ((c ushr 16) and 255) / 255f; var gg = ((c ushr 8) and 255) / 255f; var b = (c and 255) / 255f
+                    var r = R[i]; var gg = G[i]; var b = B[i]
                     val y = r * 0.299f + gg * 0.587f + b * 0.114f
                     var base = (la[j] + (la[j + 1] - la[j]) * f) * y + lb[j] + (lb[j + 1] - lb[j]) * f
                     if (base < 0f) base = 0f else if (base > 1f) base = 1f
@@ -210,14 +213,15 @@ object Develop {
                         val k = (max(ny, 0f) + 0.012f) / (y + 0.012f)
                         r *= k; gg *= k; b *= k
                     }
-                    px[i] = pack(c, r * 255f, gg * 255f, b * 255f)
+                    R[i] = unit(r); G[i] = unit(gg); B[i] = unit(b)
                     i++
                 }
             }
         }
     }
 
-    private fun light(px: IntArray, w: Int, h: Int, g: Grade, s: Surround, p: Place) {
+    private fun light(px: Px, w: Int, h: Int, g: Grade, s: Surround, p: Place) {
+        val R = px.r; val G = px.g; val B = px.b; val A = px.a
         val gl = g[P.GLOW] / 100f * 0.75f; val ha = g[P.HALATION] / 100f
         val cols = Planes.Columns(s.w, w, p.u0, p.du)
         val glow = s.glow; val hal = s.hal
@@ -230,8 +234,8 @@ object Develop {
                 if (hal != null) Planes.line(hal, s.w, s.h, pv, lh)
                 var i = yy * w
                 for (x in 0 until w) {
-                    val c = px[i]; val j = at[x]; val f = fr[x]
-                    var r = ((c ushr 16) and 255) / 255f; var gg = ((c ushr 8) and 255) / 255f; var b = (c and 255) / 255f
+                    val j = at[x]; val f = fr[x]
+                    var r = R[i]; var gg = G[i]; var b = B[i]
                     if (glow != null) {
                         r = 1f - (1f - r) * (1f - (lr[j] + (lr[j + 1] - lr[j]) * f) * gl)
                         gg = 1f - (1f - gg) * (1f - (lg[j] + (lg[j + 1] - lg[j]) * f) * gl)
@@ -241,7 +245,7 @@ object Develop {
                         val v = (lh[j] + (lh[j + 1] - lh[j]) * f) * ha
                         r = 1f - (1f - r) * (1f - min(v * 0.85f, 1f)); gg = 1f - (1f - gg) * (1f - v * 0.24f); b = 1f - (1f - b) * (1f - v * 0.06f)
                     }
-                    px[i] = pack(c, r * 255f, gg * 255f, b * 255f)
+                    R[i] = unit(r); G[i] = unit(gg); B[i] = unit(b)
                     i++
                 }
             }
@@ -258,7 +262,8 @@ object Develop {
         return a + b - 1f                            // triangular, like clumped silver
     }
 
-    private fun finish(px: IntArray, w: Int, h: Int, g: Grade, p: Place) {
+    private fun finish(px: Px, w: Int, h: Int, g: Grade, p: Place) {
+        val R = px.r; val G = px.g; val B = px.b; val A = px.a
         val vg = g[P.VIGNETTE] / 100f; val gr = g[P.GRAIN] / 100f
         // Grain is laid on the picture, not on the screen: it keeps its size at every export.
         val cells = min(1500f, p.side.toFloat())
@@ -266,7 +271,7 @@ object Develop {
         val cy = if (p.aspect >= 1) cells / p.aspect else cells
         // Drawn smaller than a grain, several grains share a pixel and average out.
         val per = cells / (p.side * p.scale)
-        val amp = gr * 46f / max(1f, per)
+        val amp = gr * 46f / 255f / max(1f, per)
         // Column places are the same for every row: worked out once.
         val gi = IntArray(w); val gf = FloatArray(w); val vx = FloatArray(w); var g0 = 0; var gn = 0
         for (x in 0 until w) {
@@ -286,22 +291,21 @@ object Develop {
                 val vy = (v - 0.5f) * 2f
                 var i = yy * w
                 for (x in 0 until w) {
-                    val c = px[i]
-                    if (c ushr 24 == 0) { i++; continue }
-                    var r = ((c ushr 16) and 255).toFloat(); var gg = ((c ushr 8) and 255).toFloat(); var b = (c and 255).toFloat()
+                    if (A[i] == 0f) { i++; continue }
+                    var r = R[i]; var gg = G[i]; var b = B[i]
                     if (vg != 0f) {
                         val e = Lut.Eval.smooth(0.18f, 1.9f, vx[x] + vy * vy)
                         if (vg < 0) { val k = 1f + vg * 0.92f * e; r *= k; gg *= k; b *= k }
-                        else { val k = vg * 0.85f * e; r += (255f - r) * k; gg += (255f - gg) * k; b += (255f - b) * k }
+                        else { val k = vg * 0.85f * e; r += (1f - r) * k; gg += (1f - gg) * k; b += (1f - b) * k }
                     }
                     if (gr > 0f) {
                         val j = gi[x]
-                        val y = (r * 0.299f + gg * 0.587f + b * 0.114f) / 255f
+                        val y = r * 0.299f + gg * 0.587f + b * 0.114f
                         // Film shows its grain in the midtones, least in clean white and deep black.
                         val z = (line[j] + (line[j + 1] - line[j]) * gf[x]) * amp * (0.30f + 2.8f * y * (1f - y))
                         r += z; gg += z; b += z
                     }
-                    px[i] = pack(c, r, gg, b)
+                    R[i] = unit(r); G[i] = unit(gg); B[i] = unit(b)
                     i++
                 }
             }

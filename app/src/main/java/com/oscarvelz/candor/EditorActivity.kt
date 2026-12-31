@@ -60,7 +60,12 @@ class EditorActivity : Desk() {
     private lateinit var stripScroll: ScrollView
     private lateinit var strip: LinearLayout
 
-    private var original: Bitmap? = null
+    /** The full photo and the frame on it. What is on screen, view.image, is always made from this. */
+    private lateinit var ground: Ground
+    /** The photo exactly as it came in. */
+    private var first: Bitmap? = null
+    private lateinit var shelf: Shelf
+    private var versions: List<Drafts.Version> = emptyList()
     private var draftId: String? = null
     private var dirty = false
     var tool = "looks"; private set
@@ -81,27 +86,62 @@ class EditorActivity : Desk() {
         val draftExtra = savedInstanceState?.getString("draft") ?: intent.getStringExtra(EXTRA_DRAFT)
         val uriStr = intent.getStringExtra(EXTRA_URI)
         val start = (savedInstanceState?.getString("tool") ?: intent.getStringExtra(EXTRA_TOOL) ?: "looks").let { if (it == "view") "looks" else if (it == "filter") "looks" else it }
+        val uri = uriStr?.let { Uri.parse(it) }
         runWork("Opening photo", onFail = { finish() }) {
             val d = draftExtra?.let { x -> Drafts.list(this).firstOrNull { it.id == x } }
-            val w = d?.let { Drafts.loadWork(it) }
-            if (d != null && w != null) {
-                draftId = d.id
-                val o = Drafts.loadOrig(d) ?: w
-                val texts = Drafts.loadLayers(d); val players = Drafts.loadPlayers(d, this)
-                runOnUiThread { open(w, o, players, texts, start) }
-                return@runWork
-            }
-            val bmp = uriStr?.let { Photos.decode(this, Uri.parse(it)) }
-            runOnUiThread { if (bmp != null) open(bmp, bmp, emptyList(), emptyList(), start) else { toast("Could not open that photo"); finish() } }
+            if (d != null && openDraft(d, start)) return@runWork
+            val from = if (d == null && uri != null) Drafts.ofExport(this, uri) else null
+            runOnUiThread { if (from != null) askWhich(from, uri!!, start) else if (uri == null) { toast("Could not open that photo"); finish() } else runWork("Opening photo", onFail = { finish() }) { openPhoto(uri, start) } }
         }
     }
 
-    private fun open(w: Bitmap, o: Bitmap, players: List<PLayer>, texts: List<TLayer>, start: String) {
-        original = o; view.original = o
-        view.pLayers.clear(); view.pLayers.addAll(players); view.layers.clear(); view.layers.addAll(texts)
-        view.image = w
-        view.brushRadiusImg = max(w.width, w.height) * 0.03f
-        selectTool(start)
+    /** The picked file was made by Candor: going on from it would press a second JPEG on top of the first. */
+    private fun askWhich(d: Drafts.Draft, uri: Uri, start: String) = AlertDialog.Builder(this).setTitle("You made this photo here")
+        .setMessage("Its draft is still on this phone. Go on from the draft and nothing is lost: every edit can still be changed. Opened as a photo, it starts from the saved file, and saving it as JPEG again loses a little more.")
+        .setPositiveButton("Open the draft") { _, _ -> runWork("Opening the draft", onFail = { finish() }) { if (!openDraft(d, start)) openPhoto(uri, start) } }
+        .setNegativeButton("Open the photo") { _, _ -> runWork("Opening photo", onFail = { finish() }) { openPhoto(uri, start) } }
+        .setOnCancelListener { finish() }.show().let { }
+
+    private fun openDraft(d: Drafts.Draft, start: String): Boolean {
+        val sh = Shelf(d.dir, applicationContext); val o = Drafts.open(this, d, sh, history) ?: return false
+        o.state.base
+        runOnUiThread { draftId = d.id; shelf = sh; versions = o.versions; first = o.first; show(o.state); view.brushRadiusImg = max(o.state.base.width, o.state.base.height) * 0.03f; selectTool(start) }
+        return true
+    }
+
+    private fun openPhoto(uri: Uri, start: String) {
+        // The picked file itself is kept in the draft: every later opening starts from the same bytes.
+        val id = System.currentTimeMillis().toString(); val dir = File(Drafts.root(this), id).apply { mkdirs() }
+        val sh = Shelf(dir, applicationContext); val f = File(dir, "source")
+        contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { i.copyTo(it, 1 shl 16) } }
+        val b = try { Photos.decode(this, Uri.fromFile(f)) } catch (e: Exception) { null }
+        if (b == null) { dir.deleteRecursively(); runOnUiThread { toast("Could not open that photo"); finish() }; return }
+        sh.knowSource(b)
+        val whole = Photos.size(this, Uri.fromFile(f))
+        runOnUiThread {
+            draftId = id; shelf = sh; first = b; show(EditorState(Ground(b), emptyList(), emptyList(), -1)); view.brushRadiusImg = max(b.width, b.height) * 0.03f; selectTool(start)
+            if (whole != null && whole.first > max(b.width, b.height)) toast("Opened at ${b.width} x ${b.height}, the most this phone's memory allows")
+        }
+    }
+
+    /** Put a moment of the document on screen. Its picture must be ready: ask for [EditorState.base] off the UI thread first. */
+    private fun show(s: EditorState) {
+        ground = s.ground; folded = null
+        view.pLayers.clear(); view.pLayers.addAll(s.layers); view.layers.clear(); view.layers.addAll(s.texts)
+        view.selectedPLayer = if (s.selected in s.layers.indices) s.selected else -1
+        if (view.selectedLayer !in s.texts.indices) view.selectedLayer = -1
+        if (view.image !== s.base) view.image = s.base else view.refresh()
+        freshBefore()
+    }
+
+    private fun freshBefore() { val f = first ?: return; val g = ground; view.original = null; quietly { val o = Frames.before(f, g); runOnUiThread { if (g === ground) view.original = o } } }
+
+    /** New pixels from a tool: back into the full photo where they fit, then on screen. Call off the UI thread. */
+    private fun land(after: Bitmap, placed: Matrix? = null, then: () -> Unit) {
+        val g = if (placed == null) Frames.putBack(ground, view.image!!, after)
+            else Ground(after, Crop(after.width, after.height), Matrix(ground.link).apply { postConcat(ground.crop.matrix()); postConcat(placed) })
+        val b = Frames.render(g.raw, g.crop)
+        runOnUiThread { ground = g; view.image = b; freshBefore(); touched(); then() }
     }
 
     override fun onSaveInstanceState(s: Bundle) {
@@ -119,7 +159,7 @@ class EditorActivity : Desk() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }
         }
         undoBtn = iconBtn(R.drawable.ic_undo, "Undo") { undo() }; redoBtn = iconBtn(R.drawable.ic_redo, "Redo") { redo() }
-        hist.addView(undoBtn); hist.addView(redoBtn); top.addView(hist)
+        hist.addView(undoBtn); hist.addView(redoBtn); hist.addView(iconBtn(R.drawable.ic_history, "History") { if (!working && view.image != null) selectTool(if (tool == "history") "looks" else "history") }); top.addView(hist)
         val before = iconBtn(R.drawable.ic_eye, "Hold to see the original", carded = true) {}
         (before.layoutParams as LinearLayout.LayoutParams).rightMargin = dp(8)
         before.setOnTouchListener { _, e ->
@@ -188,12 +228,13 @@ class EditorActivity : Desk() {
         showPanel()
         panelScroll.scrollTo(0, 0)
         buildRail(); refreshLayerStrip()
+        if (id == "crop" && folded == null) unfold()
     }
 
     private fun showPanel() = when (tool) {
         "looks" -> showLooksPanel(); "adjust" -> showAdjustPanel(); "layers" -> showLayersPanel(); "tap" -> showTapPanel()
         "remove" -> showRemovePanel(); "cutout" -> showCutoutPanel(); "blur" -> showBlurPanel(); "crop" -> showCropPanel()
-        "text" -> showTextPanel(); "move" -> showMovePanel(); "enlarge" -> showEnlargePanel(); else -> showExportPanel()
+        "text" -> showTextPanel(); "move" -> showMovePanel(); "enlarge" -> showEnlargePanel(); "history" -> showHistoryPanel(); else -> showExportPanel()
     }
 
     private fun leaveTool(id: String) {
@@ -208,8 +249,9 @@ class EditorActivity : Desk() {
             "blur" -> { blurPreview = null; view.taps.clear() }
             "remove" -> view.clearMask()
             "move" -> { view.moveScale = 1f; view.moveDx = 0f; view.moveDy = 0f; view.moveRot = 0f; view.moveGround = null }
-            "crop" -> { view.cropAngle = 0f; view.cropRatio = null; view.image?.let { view.cropRect = RectF(0f, 0f, it.width.toFloat(), it.height.toFloat()) } }
+            "crop" -> { folded?.let { show(it) }; view.cropAngle = 0f; view.cropRatio = null; view.image?.let { view.cropRect = RectF(0f, 0f, it.width.toFloat(), it.height.toFloat()) } }
             "layers" -> view.layerBrush = 0
+            "export" -> { outRun++; pressed = null }
         }
     }
 
@@ -248,7 +290,7 @@ class EditorActivity : Desk() {
         s.post { val c = tiles.firstOrNull { it.first.chosen }?.first; val see = c == null || (c.left >= lookScroll && c.right <= lookScroll + s.width)
             s.scrollTo(if (see) lookScroll else (c!!.left - s.width / 2 + c.width / 2).coerceAtLeast(0), 0) }
         if (now != null) {
-            slide("Strength", 0, 100, now.opacity * 100 / 255, 100, onStart = { pushHistory() }, onDone = { touched(); view.refresh() }) { lookLayer?.opacity = it * 255 / 100; view.refresh(true) }
+            slide("Strength", 0, 100, now.opacity * 100 / 255, 100, onStart = { pushHistory("Look strength") }, onDone = { touched(); view.refresh() }) { lookLayer?.opacity = it * 255 / 100; view.refresh(true) }
             row(btn("Edit recipe") { adjustId = now.id; val k = now.id; selectTool("adjust"); adjustId = k; showAdjustPanel() },
                 btn("Mask it") { view.selectedPLayer = view.pLayers.indexOf(now); layerTab = "mask"; selectTool("layers") },
                 btn("Save as mine") { ask("Name this look", now.name) { n -> val l = Recipes.keep(this, n, now.grade!!); now.lookId = l.id; now.name = n; family = "Mine"; lookScroll = 0; showLooksPanel(); toast("Saved to Mine") } })
@@ -275,9 +317,9 @@ class EditorActivity : Desk() {
 
     private fun applyLook(l: Look?) {
         val now = lookLayer
-        if (l == null) { if (now == null) return; pushHistory(); view.pLayers.remove(now); view.selectedPLayer = -1 }
-        else if (now != null) { if (now.lookId == l.id) return; pushHistory(); now.grade = l.grade.copy(); now.lookId = l.id; now.name = l.name }
-        else { if (full()) return; pushHistory(); addLayer(newAdjust(l.name, l.grade.copy()).apply { lookId = l.id }, select = false) }
+        if (l == null) { if (now == null) return; pushHistory("Look removed"); view.pLayers.remove(now); view.selectedPLayer = -1 }
+        else if (now != null) { if (now.lookId == l.id) return; pushHistory("Look: ${l.name}"); now.grade = l.grade.copy(); now.lookId = l.id; now.name = l.name }
+        else { if (full()) return; pushHistory("Look: ${l.name}"); addLayer(newAdjust(l.name, l.grade.copy()).apply { lookId = l.id }, select = false) }
         touched(); view.refresh(); showLooksPanel()
     }
 
@@ -313,8 +355,8 @@ class EditorActivity : Desk() {
         ?: view.pLayers.lastOrNull { it.kind == Kind.ADJUST && it.lookId == null && it.alphaMask == null && !it.clip && !it.locked }
 
     /** For a change that is about to happen: remember, and make the layer if there is none yet. */
-    private fun adjustStart(): Grade {
-        pushHistory()
+    private fun adjustStart(label: String = "Adjust"): Grade {
+        pushHistory(label)
         val l = adjustLayer() ?: newAdjust("Adjust", Grade()).also { addLayer(it, select = false); madeHere = it.id; adjustId = it.id }
         // A look that is changed by hand is no longer that look.
         return l.grade ?: Grade().also { l.grade = it }
@@ -325,7 +367,7 @@ class EditorActivity : Desk() {
     private fun showAdjustPanel() {
         val l = adjustLayer(); val g = l?.grade ?: Grade()
         panelStart("Adjust", null, headBtn("Auto") { autoAdjust() }, headBtn("Reset") {
-            val x = adjustLayer(); if (x?.grade?.isNeutral == false) { pushHistory(); x.grade = Grade(); adjustDone(); showAdjustPanel() } })
+            val x = adjustLayer(); if (x?.grade?.isNeutral == false) { pushHistory("Reset adjust"); x.grade = Grade(); adjustDone(); showAdjustPanel() } })
         val photos = view.pLayers.filter { it.kind == Kind.PHOTO }
         val masked = view.pLayers.filter { it.kind == Kind.ADJUST && (it.alphaMask != null || it.lookId != null) }
         if (photos.isNotEmpty() || masked.isNotEmpty()) {
@@ -335,7 +377,7 @@ class EditorActivity : Desk() {
         pickStrip(listOf("Light", "Color", "Curves", "Mixer", "Grading", "Detail", "Effects").map { it to it + if (tabUsed(it, g)) " •" else "" }, adjustTab) { adjustTab = it; showAdjustPanel() }
         panelRoom(if (adjustTab == "Curves") 1.7f else 1f)
         section(if (l != null && l.kind == Kind.PHOTO) "$adjustTab · ${l.name}" else adjustTab)
-        fun s(p: P, colors: IntArray? = null) = slide(p.label, p.min, p.max, g[p].toInt(), p.def.toInt(), colors, onStart = { adjustStart() }, onDone = { adjustDone() }) { v -> adjustLayer()?.grade?.set(p, v.toFloat()); view.refresh(true) }
+        fun s(p: P, colors: IntArray? = null) = slide(p.label, p.min, p.max, g[p].toInt(), p.def.toInt(), colors, onStart = { adjustStart(p.label) }, onDone = { adjustDone() }) { v -> adjustLayer()?.grade?.set(p, v.toFloat()); view.refresh(true) }
         when (adjustTab) {
             "Light" -> listOf(P.EXPOSURE, P.CONTRAST, P.HIGHLIGHTS, P.SHADOWS, P.WHITES, P.BLACKS).forEach { s(it) }
             "Color" -> {
@@ -369,7 +411,7 @@ class EditorActivity : Desk() {
         val hist = view.image?.let { b -> val t = Mips.fit(b, 200); val h = IntArray(64); val p = IntArray(t.width * t.height); t.getPixels(p, 0, t.width, 0, 0, t.width, t.height)
             for (c in p) h[(if (curveCh == 0) (Planes.luma(c) * 255).toInt() else (c ushr (24 - 8 * curveCh)) and 255) / 4]++; h }
         val cv = CurveView(this, g.curves[curveCh].toMutableList(), ink, hist)
-        cv.onStart = { adjustStart() }; cv.onLive = { pts -> adjustLayer()?.grade?.curves?.set(curveCh, pts); view.refresh(true) }; cv.onDone = { adjustDone() }
+        cv.onStart = { adjustStart("Curves") }; cv.onLive = { pts -> adjustLayer()?.grade?.curves?.set(curveCh, pts); view.refresh(true) }; cv.onDone = { adjustDone() }
         put(cv, 8)
         note("Tap the line to add a point, drag it, double tap a point to remove it.")
         if (g.curves[curveCh] != Grade.IDENTITY) row(btn("Straighten this curve") { adjustStart().curves[curveCh] = Grade.IDENTITY; adjustDone(); showAdjustPanel() })
@@ -384,7 +426,7 @@ class EditorActivity : Desk() {
             intArrayOf(Tracks.lch(0.7f, 0f, band.hue), Tracks.lch(0.7f, 0.08f, band.hue), Tracks.lch(0.7f, 0.17f, band.hue)),
             intArrayOf(Tracks.lch(0.35f, 0.08f, band.hue), Tracks.lch(0.65f, 0.12f, band.hue), Tracks.lch(0.9f, 0.06f, band.hue)))
         listOf("Hue", "Strength", "Lightness").forEachIndexed { k, n ->
-            slide("${band.label} ${n.lowercase()}", -100, 100, g.mix[i + k].toInt(), 0, tracks[k], onStart = { adjustStart() }, onDone = { adjustDone() }) { v -> adjustLayer()?.grade?.let { it.mix[i + k] = v.toFloat() }; view.refresh(true) }
+            slide("${band.label} ${n.lowercase()}", -100, 100, g.mix[i + k].toInt(), 0, tracks[k], onStart = { adjustStart("${band.label} ${n.lowercase()}") }, onDone = { adjustDone() }) { v -> adjustLayer()?.grade?.let { it.mix[i + k] = v.toFloat() }; view.refresh(true) }
         }
     }
 
@@ -395,7 +437,7 @@ class EditorActivity : Desk() {
             val p = IntArray(b.width * b.height); b.getPixels(p, 0, b.width, 0, 0, b.width, b.height)
             val a = Auto.of(p)
             runOnUiThread {
-                val g = adjustStart()
+                val g = adjustStart("Auto")
                 for (x in listOf(P.EXPOSURE, P.CONTRAST, P.HIGHLIGHTS, P.SHADOWS, P.WHITES, P.BLACKS, P.VIBRANCE, P.CLARITY)) g[x] = a[x]
                 adjustDone(); adjustTab = "Light"; showAdjustPanel()
             }
@@ -445,20 +487,26 @@ class EditorActivity : Desk() {
         val uris = data.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(data.data)
         val room = MAX_PHOTOS - view.pLayers.count { it.kind == Kind.PHOTO }
         runWork(if (uris.size > 1) "Adding layers" else "Adding layer") {
-            val bs = uris.take(room).mapNotNull { Photos.decode(this, it, PLayer.MASK_MAX) }
+            val bs = uris.take(room).mapNotNull { Photos.decode(this, it, 4096) }
             runOnUiThread { if (bs.isEmpty()) toast("Could not open that photo") else addPhotos(bs); if (uris.size > room) toast("$MAX_PHOTOS photo layers is the limit; the rest were left out") }
         }
     }
 
     fun addPhotos(bs: List<Bitmap>) {
         val base = view.image ?: return
-        pushHistory()
+        pushHistory(if (bs.size > 1) "Add ${bs.size} photos" else "Add a photo")
         for ((i, b) in bs.withIndex()) {
             val scale = 0.7f * min(base.width / b.width.toFloat(), base.height / b.height.toFloat())
             val step = min(base.width, base.height) * 0.05f * i
             addLayer(PLayer(System.nanoTime(), "Photo ${view.pLayers.count { it.kind == Kind.PHOTO } + 1}", b, b, null, base.width / 2f + step, base.height / 2f + step, scale, 0f))
         }
         touched(); if (tool != "layers") selectTool("layers") else { view.refresh(); showLayersPanel() }
+    }
+
+    private fun tabs(l: PLayer) = when (l.kind) {
+        Kind.PHOTO -> listOf("blend" to "Blend", "mask" to "Mask", "style" to "Style", "place" to "Place")
+        Kind.FILL -> listOf("color" to "Color", "blend" to "Blend", "mask" to "Mask", "place" to "Order")
+        Kind.ADJUST -> listOf("blend" to "Blend", "mask" to "Mask", "place" to "Order")
     }
 
     fun showLayersPanel() {
@@ -477,12 +525,8 @@ class EditorActivity : Desk() {
             return
         }
         panelStart(l.name, null, headBtn("Rename") { ask("Layer name", l.name) { n -> pushHistory(); l.name = n; touched(); showLayersPanel() } }, headBtn("Add") { addMenu() })
-        fun change(b: () -> Unit) { pushHistory(); b(); touched(); view.refresh(); showLayersPanel() }
-        val tabs = when (l.kind) {
-            Kind.PHOTO -> listOf("blend" to "Blend", "mask" to "Mask", "style" to "Style", "place" to "Place")
-            Kind.FILL -> listOf("color" to "Color", "blend" to "Blend", "mask" to "Mask", "place" to "Order")
-            Kind.ADJUST -> listOf("blend" to "Blend", "mask" to "Mask", "place" to "Order")
-        }
+        fun change(b: () -> Unit) { pushHistory("${l.name}: ${tabs(l).firstOrNull { it.first == layerTab }?.second?.lowercase() ?: "layer"}"); b(); touched(); view.refresh(); showLayersPanel() }
+        val tabs = tabs(l)
         if (tabs.none { it.first == layerTab }) layerTab = tabs[0].first
         if (layerTab != "mask") view.layerBrush = 0
         pickRow(tabs, layerTab) { layerTab = it; if (it == "mask" && l.kind != Kind.PHOTO) view.layerBrush = 1; showLayersPanel(); view.refresh() }
@@ -491,7 +535,7 @@ class EditorActivity : Desk() {
             "blend" -> {
                 section("Blend")
                 pickStrip(Mode.values().map { it to it.label }, l.mode) { m -> change { l.mode = m } }
-                slide("Opacity", 0, 100, Math.round(l.opacity / 2.55f), 100, onStart = { pushHistory() }, onDone = { touched(); view.refresh() }) { l.opacity = Math.round(it * 2.55f); view.refresh(true) }
+                slide("Opacity", 0, 100, Math.round(l.opacity / 2.55f), 100, onStart = { pushHistory("${l.name}: opacity") }, onDone = { touched(); view.refresh() }) { l.opacity = Math.round(it * 2.55f); view.refresh(true) }
                 row(btn(if (l.visible) "Hide" else "Show") { change { l.visible = !l.visible } },
                     btn(if (l.clip) "Unclip" else "Clip to below") { if (!l.clip && view.selectedPLayer == 0) toast("This layer already sits on the photo") else change { l.clip = !l.clip } },
                     btn(if (l.kind == Kind.PHOTO) "Develop" else if (l.kind == Kind.ADJUST) "Edit recipe" else "Lock") {
@@ -579,11 +623,11 @@ class EditorActivity : Desk() {
     /** Press the photo and every layer up to [upTo] into one picture. */
     private fun flatten(upTo: Int) {
         if (upTo < 0) return
-        pushHistory()
+        pushHistory("Flatten")
         val s = view.scene()!!
         runWork("Flattening", onFail = { history.drop(); refreshHistoryButtons() }) {
             val out = Compositor.full(Scene(s.base, s.layers.take(upTo + 1)))
-            runOnUiThread { repeat(upTo + 1) { view.pLayers.removeAt(0) }; view.selectedPLayer = -1; view.image = out; touched(); showPanel() }
+            land(out) { repeat(upTo + 1) { view.pLayers.removeAt(0) }; view.selectedPLayer = -1; view.refresh(); refreshLayerStrip(); showPanel() }
         }
     }
 
@@ -649,7 +693,7 @@ class EditorActivity : Desk() {
                     for (k in view.pLayers.indices) if (k != index) strip.getChildAt(view.pLayers.lastIndex - k + 1)?.translationY = if (k in (index + 1)..t) h else if (k in t until index) -h else 0f }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (on) {
                     on = false; val t = target()
-                    if (e.actionMasked == MotionEvent.ACTION_UP && t != index) { pushHistory(); view.pLayers.add(t, view.pLayers.removeAt(index)); view.selectedPLayer = t; touched(); view.refresh() }
+                    if (e.actionMasked == MotionEvent.ACTION_UP && t != index) { pushHistory("Reorder layers"); view.pLayers.add(t, view.pLayers.removeAt(index)); view.selectedPLayer = t; touched(); view.refresh() }
                     strip.post { showLayersPanel() }
                     return@setOnTouchListener true
                 }
@@ -712,7 +756,7 @@ class EditorActivity : Desk() {
     private fun liftSelection(sel: Bitmap) {
         if (full()) return
         val src = view.image!!
-        pushHistory()
+        pushHistory("Lift selection")
         runWork("Lifting", onFail = { history.drop(); refreshHistoryButtons() }) {
             val p = IntArray(sel.width * sel.height); sel.getPixels(p, 0, sel.width, 0, 0, sel.width, sel.height)
             var x0 = sel.width; var x1 = -1; var y0 = sel.height; var y1 = -1
@@ -759,10 +803,10 @@ class EditorActivity : Desk() {
 
     private fun fillWith(m: Bitmap, ai: Boolean) {
         val src = view.image!!
-        pushHistory()
+        pushHistory("Remove")
         runWork("Removing", onFail = { history.drop(); refreshHistoryButtons() }) {
             val out = if (ai) Ai.inpaintAi(this, src, m) else Imaging.inpaint(src, m)
-            runOnUiThread { view.image = out; touched(); showPanel() }
+            land(out) { showPanel() }
         }
     }
 
@@ -790,7 +834,7 @@ class EditorActivity : Desk() {
     private fun applyCut() {
         val m = view.alphaMask ?: run { toast("Cut something first"); return }
         val src = view.image!!; pushHistory()
-        runWork("Cutting out", onFail = { history.drop(); refreshHistoryButtons() }) { val r = Imaging.applyAlphaMask(src, m); runOnUiThread { view.image = r; touched(); showCutoutPanel() } }
+        runWork("Cutting out", onFail = { history.drop(); refreshHistoryButtons() }) { val r = Imaging.applyAlphaMask(src, m); land(r) { showCutoutPanel() } }
     }
 
     /** The subject on its own layer above the whole photo: blur, darken or replace what is behind it. */
@@ -817,7 +861,7 @@ class EditorActivity : Desk() {
         runWork(if (apply) "Blurring" else "Previewing", onFail = { if (apply) { history.drop(); refreshHistoryButtons() } }) {
             val d = Ai.depth(this, src); val fo = f ?: d.autoFocus
             val out = Ai.lensBlur(src, d, fo, s, sh, if (apply) 1800 else 900)
-            runOnUiThread { if (apply) { focus = null; view.image = out; touched() } else showPreview(out) }
+            if (apply) land(out) { focus = null } else runOnUiThread { showPreview(out) }
         }
     }
 
@@ -838,49 +882,48 @@ class EditorActivity : Desk() {
         row(btn("Turn 90°") { rotate90() }, btn("Flip") { flipH() }, btn("Apply crop", true) { applyCrop() })
     }
 
-    private fun turned(b: Bitmap, m: Matrix) = Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true).let { if (it === b) Imaging.copy(b) else it }
+    /** The document as it was before the crop tool opened the whole photo for the frame to move on. */
+    private var folded: EditorState? = null
+    /** The document as it counts: with the frame that was last applied. */
+    private fun live(): EditorState = folded ?: state()
 
-    private fun rotate90() = reshape("Turning", Matrix().apply { postRotate(90f) }) { b ->
-        for (t in view.layers) { val x = t.nx; t.nx = 1f - t.ny; t.ny = x; t.sizeFrac = t.sizeFrac * b.height / b.width; t.rotation = (t.rotation + 90f) % 360f }
-        for (l in view.pLayers) { val x = b.height - l.cy; l.cy = l.cx; l.cx = x; l.rotation += 90f }
+    /** The same document through another frame. */
+    private fun reframed(s: EditorState, c: Crop): EditorState {
+        val m = Matrix(); s.ground.crop.matrix().invert(m); m.postConcat(c.matrix())
+        val ls = s.layers.map { it.snap() }; val ts = s.texts.map { it.copy() }.toMutableList()
+        Frames.carry(m, s.ground.crop.w, s.ground.crop.h, c.w, c.h, ls, ts)
+        return EditorState(Ground(s.ground.raw, c, s.ground.link), ls, ts, s.selected)
     }
 
-    private fun flipH() = reshape("Flipping", Matrix().apply { postScale(-1f, 1f) }) { b ->
-        for (t in view.layers) { t.nx = 1f - t.nx; t.rotation = -t.rotation }
-        for (l in view.pLayers) { l.cx = b.width - l.cx; l.rotation = -l.rotation; l.flipH = !l.flipH }
+    /** Open the crop tool on the whole photo, with the frame where it was left: what was cut off can come back. */
+    private fun unfold() {
+        val s = state(); val c = s.ground.crop
+        if (c == c.open()) return
+        runWork("Opening the frame") { val o = reframed(s, c.open()); o.base
+            runOnUiThread { if (tool != "crop") return@runOnUiThread; show(o); folded = s; frameAt(c); showCropPanel() } }
     }
 
-    private fun reshape(label: String, m: Matrix, move: (Bitmap) -> Unit) {
-        pushHistory(); val b = view.image!!; val o = original
-        runWork(label, onFail = { history.drop(); refreshHistoryButtons() }) {
-            val n = turned(b, m); val no = if (o === b) n else o?.let { turned(it, m) }
-            runOnUiThread { move(b); original = no; view.original = no; view.image = n; view.frameTo(null); touched(); showCropPanel() }
-        }
+    private fun frameAt(c: Crop) { view.cropRatio = null; view.cropAngle = c.angle; view.cropRect = RectF(c.l.toFloat(), c.t.toFloat(), (c.l + c.w).toFloat(), (c.t + c.h).toFloat()); view.invalidate() }
+
+    /** The frame as it is drawn now. */
+    private fun drawn(): Crop { val o = ground.crop.open(); val r = view.cropRect ?: return o
+        val l = Math.round(r.left).coerceIn(0, o.tw - 1); val t = Math.round(r.top).coerceIn(0, o.th - 1)
+        return o.copy(angle = view.cropAngle, l = l, t = t, w = Math.round(r.width()).coerceIn(1, o.tw - l), h = Math.round(r.height()).coerceIn(1, o.th - t)) }
+
+    private fun rotate90() = again("Turn") { it.turned() }
+    private fun flipH() = again("Flip") { it.mirrored() }
+
+    private fun again(label: String, change: (Crop) -> Crop) {
+        val was = live(); val now = state(); val c = change(drawn())
+        runWork(label) { val n = reframed(now, c); n.base
+            runOnUiThread { history.push(was, label); show(n); touched(); showCropPanel(); unfold() } }
     }
 
     private fun applyCrop() {
-        val r = RectF(view.cropRect ?: return); val b = view.image!!; val a = view.cropAngle; val o = original
-        val l = Math.round(r.left); val t = Math.round(r.top); val w = Math.round(r.width()).coerceAtLeast(1); val h = Math.round(r.height()).coerceAtLeast(1)
-        if (a == 0f && l == 0 && t == 0 && w == b.width && h == b.height) { toast("The frame already holds the whole photo"); return }
-        pushHistory()
-        runWork("Cropping", onFail = { history.drop(); refreshHistoryButtons() }) {
-            val m = Matrix().apply { postRotate(a, b.width / 2f, b.height / 2f); postTranslate(-l.toFloat(), -t.toFloat()) }
-            fun cut(x: Bitmap): Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { out ->
-                out.setHasAlpha(x.hasAlpha()); Canvas(out).drawBitmap(x, m, Paint(Paint.FILTER_BITMAP_FLAG)) }
-            val n = cut(b)
-            // Before and after stay lined up while the original still has the photo's shape.
-            val no = if (o === b) n else if (o != null && o.width == b.width && o.height == b.height) cut(o) else o
-            runOnUiThread {
-                fun at(x: Float, y: Float) = floatArrayOf(x, y).also { m.mapPoints(it) }
-                view.layers.replaceAll { x -> val p = at(x.nx * b.width, x.ny * b.height); x.copy(nx = p[0] / w, ny = p[1] / h, sizeFrac = x.sizeFrac * b.height / h, rotation = x.rotation + a) }
-                view.layers.removeAll { it.nx !in -0.1f..1.1f || it.ny !in -0.1f..1.2f }
-                for (x in view.pLayers) { val p = at(x.cx, x.cy); x.cx = p[0]; x.cy = p[1]; x.rotation += a }
-                view.pLayers.removeAll { x -> x.kind == Kind.PHOTO && run { val q = RectF(0f, 0f, x.lw.toFloat(), x.lh.toFloat()); x.matrix().mapRect(q); !RectF.intersects(q, RectF(0f, 0f, w.toFloat(), h.toFloat())) } }
-                view.selectedPLayer = -1; view.selectedLayer = -1
-                original = no; view.original = no
-                view.image = n; view.cropAngle = 0f; view.frameTo(null); touched(); showCropPanel()
-            }
-        }
+        val was = live(); val now = state(); val c = drawn()
+        if (c == was.ground.crop) { toast("The frame already holds this photo"); return }
+        runWork("Cropping") { val n = reframed(now, c); n.base
+            runOnUiThread { history.push(was, "Crop"); show(n); touched(); selectTool("looks") } }
     }
 
     // ---------- text ----------
@@ -933,7 +976,7 @@ class EditorActivity : Desk() {
         pushHistory()
         runWork("Moving", onFail = { history.drop(); refreshHistoryButtons() }) {
             val out = Compositor.full(Scene(src, basePlace = m, ground = bg))
-            runOnUiThread { view.image = out; view.moveGround = null; touched(); showMovePanel() }
+            land(out, m) { view.moveGround = null; view.refresh(); showMovePanel() }
         }
     }
 
@@ -955,125 +998,176 @@ class EditorActivity : Desk() {
         val c = cleaned?.takeIf { it.third === b }
         if (c == null) { cleaned = null; row(btn("Clean the noise", true) { cleanNoise() }) }
         else slide("Strength", 0, 100, cleanBy, 80, onDone = { v -> cleanBy = v; mixClean(c.first, c.second) }) {}
+        if (Ai.best && Pack.has(this, Pack.SCUNET) && b.width.toLong() * b.height > 2_000_000) note("Best takes several minutes on a photo this large. Quick needs about a tenth of that.")
         section("Size, now ${b.width} x ${b.height}")
-        fun size(f: Int): String { val k = min(1f, Ai.upscaleLimit(f) / max(b.width, b.height).toFloat()); return "${(b.width * k).toInt() * f} x ${(b.height * k).toInt() * f}" }
-        val can = listOf(2, 4).filter { f -> max(b.width, b.height) < 4096 && min(1f, Ai.upscaleLimit(f) / max(b.width, b.height).toFloat()) * f > 1.05f }
-        if (can.isEmpty()) note("This photo is already as large as Candor can make it.")
-        else { row(*can.map { f -> btn("${f}x, ${size(f)}") { enlarge(f) } }.toTypedArray()); note("Enlarging redraws detail, so faces and small print can change; check them close up.") }
+        val can = listOf(2, 4).filter { f -> Ai.canEnlarge(this, b.width, b.height, f) }
+        if (can.isEmpty()) note("This photo is already as large as this phone's memory can enlarge. Crop it first to enlarge a part.")
+        else { row(*can.map { f -> btn("${f}x, ${b.width * f} x ${b.height * f}") { enlarge(f) } }.toTypedArray()); note("Enlarging redraws detail, so faces and small print can change; check them close up.") }
     }
 
     private fun cleanNoise() {
-        val src = view.image!!; pushHistory()
+        val src = view.image!!; pushHistory("Clean noise")
         runWork("Cleaning", canStop = true, onFail = { history.drop(); refreshHistoryButtons() }) {
             val out = Ai.clean(this, src) { done, all -> sayProgress("Cleaning, $done of $all"); !stopped }
-            val mixed = out?.let { Imaging.mix(src, it, cleanBy / 100f) }
-            runOnUiThread {
-                if (out == null) { history.drop(); refreshHistoryButtons(); toast("Stopped; the photo is as it was") }
-                else { cleaned = Triple(src, out, mixed!!); view.image = mixed; touched(); showEnlargePanel() }
-            }
+            if (out == null) runOnUiThread { history.drop(); refreshHistoryButtons(); toast("Stopped; the photo is as it was") }
+            else land(Imaging.mix(src, out, cleanBy / 100f)) { cleaned = Triple(src, out, view.image!!); showEnlargePanel() }
         }
     }
 
     private fun mixClean(from: Bitmap, clean: Bitmap) {
         val t = cleanBy
-        runWork("Mixing") { val m = Imaging.mix(from, clean, t / 100f); runOnUiThread { view.image = m; cleaned = Triple(from, clean, m); touched(); showEnlargePanel() } }
+        runWork("Mixing") { land(Imaging.mix(from, clean, t / 100f)) { cleaned = Triple(from, clean, view.image!!); showEnlargePanel() } }
     }
 
     private fun enlarge(f: Int) {
-        val src = view.image!!; pushHistory(); cleaned = null
+        val src = view.image!!; pushHistory("Enlarge ${f}x"); cleaned = null
         runWork("Enlarging", canStop = true, onFail = { history.drop(); refreshHistoryButtons() }) {
             val out = Ai.upscale(this, src, f) { done, all -> sayProgress("Enlarging, $done of $all"); !stopped }
-            runOnUiThread {
-                if (out == null) { history.drop(); refreshHistoryButtons(); toast("Stopped; the photo is as it was"); return@runOnUiThread }
+            if (out == null) { runOnUiThread { history.drop(); refreshHistoryButtons(); toast("Stopped; the photo is as it was") }; return@runWork }
+            land(out) {
                 // Layers live in photo pixels: they grow with the photo.
                 val k = out.width / src.width.toFloat()
                 for (l in view.pLayers) { l.cx *= k; l.cy *= k; l.scale *= k }
-                view.brushRadiusImg *= k
-                view.image = out; touched(); showEnlargePanel(); toast("Now ${out.width} x ${out.height}")
+                view.brushRadiusImg *= k; view.refresh(); showEnlargePanel(); toast("Now ${out.width} x ${out.height}")
             }
         }
     }
 
     // ---------- history ----------
 
-    private fun state() = EditorState(view.image!!, original, view.pLayers.map { it }, view.layers.map { it }, view.selectedPLayer)
+    private fun state() = EditorState(ground, view.pLayers.map { it }, view.layers.map { it }, view.selectedPLayer)
 
-    private fun pushHistory() {
+    private fun pushHistory(label: String = tools.firstOrNull { it.first == tool }?.second ?: "Edit") {
         if (view.image == null) return
-        history.push(state()); refreshHistoryButtons()
-        val live = state(); quietly { history.trim(live) }
+        history.push(live(), label); refreshHistoryButtons()
+        val now = live(); quietly { history.trim(now) }
     }
 
     private fun restore(s: EditorState) {
-        original = s.original; view.original = s.original
-        view.pLayers.clear(); view.pLayers.addAll(s.layers); view.layers.clear(); view.layers.addAll(s.texts)
-        view.selectedPLayer = if (s.selected in s.layers.indices) s.selected else -1
-        if (view.selectedLayer !in s.texts.indices) view.selectedLayer = -1
-        if (view.image !== s.base) view.image = s.base else view.refresh()
-        dirty = true; refreshHistoryButtons(); refreshLayerStrip(); showPanel()
+        show(s); dirty = true; refreshHistoryButtons(); refreshLayerStrip(); showPanel()
+        if (tool == "crop") unfold()
     }
 
-    fun undo() { if (working || !history.canUndo) return; val now = state(); runWork("Undo") { val s = history.undo(now); runOnUiThread { s?.let { restore(it) } } } }
-    fun redo() { if (working || !history.canRedo) return; val now = state(); runWork("Redo") { val s = history.redo(now); runOnUiThread { s?.let { restore(it) } } } }
+    private fun goTo(step: Int, label: String) { if (working) return; val now = live(); runWork(label) { val s = history.go(step, now); s?.base; runOnUiThread { s?.let { restore(it) } } } }
+    fun undo() { if (history.canUndo) goTo(history.depth - 1, "Undo") }
+    fun redo() { if (history.canRedo) goTo(history.depth + 1, "Redo") }
+
+    private val clock = java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.US)
+
+    private fun showHistoryPanel() {
+        panelStart("History", null, headBtn("Keep this version") { ask("Name this version", "Version ${versions.size + 1}") { n -> keepVersion(n) } })
+        if (versions.isNotEmpty()) {
+            section("Versions")
+            for (v in versions.asReversed()) put(line(v.name, clock.format(v.at), false) { openVersion(v) }.apply { setOnLongClickListener { askForget(v); true } }, 4)
+            note("Hold a version to forget it.")
+        }
+        section("Steps")
+        val m = history.list; val now = history.depth
+        for (i in m.indices.reversed()) put(line(m[i].label, clock.format(m[i].at), i == now, i > now) { goTo(i, "Going to that step") }, 4)
+    }
+
+    /** One line to tap: what on the left, when on the right. */
+    private fun line(what: String, whenWas: String, chosen: Boolean, later: Boolean = false, onClick: () -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(44); padAll(12, 8, 12, 8); isSelected = chosen; contentDescription = what
+        background = pressBg(if (chosen) Pal.accentSoft else Pal.card, if (chosen) Pal.accent else Pal.borderQuiet, 12); alpha = if (later) 0.55f else 1f
+        addView(TextView(this@EditorActivity).apply { text = what; textSize = 14f; typeface = Type.uiMedium; setTextColor(if (chosen) Pal.accentBright else Pal.text); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) })
+        addView(TextView(this@EditorActivity).apply { text = whenWas; tSecondary(); textSize = 12f })
+        setOnClickListener { onClick() }
+    }
+
+    private fun keepVersion(name: String) { val now = live()
+        runWork("Keeping this version") { val v = Drafts.Version(name, System.currentTimeMillis(), synchronized(shelf) { shelf.json(now) }); runOnUiThread { versions = versions + v; dirty = true; toast("$name is kept with the draft"); showHistoryPanel() } } }
+
+    private fun openVersion(v: Drafts.Version) { val now = live()
+        runWork("Opening ${v.name}") { val s = shelf.state(v.state); s.base; runOnUiThread { history.push(now, "Opened ${v.name}"); restore(s) } } }
+
+    private fun askForget(v: Drafts.Version) = AlertDialog.Builder(this).setMessage("Forget the version ${v.name}? The photo on screen stays as it is.")
+        .setPositiveButton("Forget") { _, _ -> versions = versions - v; dirty = true; showHistoryPanel() }.setNegativeButton("Keep", null).show().let { }
 
     private fun refreshHistoryButtons() { undoBtn.alpha = if (history.canUndo) 1f else 0.35f; redoBtn.alpha = if (history.canRedo) 1f else 0.35f }
 
     // ---------- export / drafts / exit ----------
 
-    private var outFormat: Photos.Format? = null; private var outSide = 0; private var outQuality = 95
+    private val out0 by lazy { Out.last(this) }
+    private var outNow: Out? = null
+    private var outMore = false
+    private val source: Uri get() = Uri.fromFile(File(shelf.dir, "source"))
+    /** The finished picture at full size, kept while the Save panel is open so every choice answers at once. */
+    private var pressed: Bitmap? = null
+    private var outRun = 0
+    private val scale by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }
 
     private fun showExportPanel() {
-        val b = view.image!!
-        val clear = Imaging.hasTransparency(b)
-        val f = outFormat ?: if (clear) Photos.Format.PNG else Photos.Format.JPEG
-        panelStart("Save", "The photo goes to your gallery, in the Candor folder. The draft stays here, with every layer.")
-        section("Format")
-        pickRow(Photos.Format.values().map { it to it.label }, f) { outFormat = it; showExportPanel() }
-        if (clear && f == Photos.Format.JPEG) note("JPEG cannot be see-through: the empty part will be saved white.")
-        if (f != Photos.Format.PNG) slide("Quality", 50, 100, outQuality, 95) { outQuality = it }
+        val b = view.image!!; val clear = Imaging.hasTransparency(b)
+        // A see-through picture starts as PNG, whatever was used last.
+        val o = outNow ?: out0.let { if (clear && it.format == Photos.Format.JPEG) it.copy(format = Photos.Format.PNG) else it }.also { outNow = it }
+        fun set(n: Out) { outNow = n; showExportPanel() }
+        val (w, h) = o.size(b.width, b.height)
+        panelStart("Save", null, headBtn(if (outMore) "Less" else "More") { outMore = !outMore; showExportPanel() })
+        val go = btn("Save $w x $h", true) { export(o) }
+        row(go)
+        val size = TextView(this).apply { tSecondary(); textSize = 12.5f; text = "Working out the file size" }
+        put(size, 6)
         section("Size")
         val side = max(b.width, b.height)
-        val opts = listOf(0 to "Full", 2048 to "2048", 1440 to "1440", 1080 to "1080").filter { it.first == 0 || it.first < side }
-        if (opts.none { it.first == outSide }) outSide = 0
-        pickRow(opts, outSide) { outSide = it; showExportPanel() }
-        val k = if (outSide == 0) 1f else outSide / side.toFloat()
-        row(btn("Save ${Math.round(b.width * k)} x ${Math.round(b.height * k)}", true) { export(f) })
+        val sizes = (listOf(0 to "Full") + listOf(3840 to "4K", 2048 to "2048", 1440 to "1440", 1080 to "1080").filter { it.first < side } + (if (o.side != 0 && o.side !in listOf(3840, 2048, 1440, 1080)) listOf(o.side to "${o.side}") else emptyList()) + listOf(-1 to "Other"))
+        pickStrip(sizes, if (o.side >= side) 0 else o.side) { x -> if (x >= 0) set(o.copy(side = x)) else ask("Longest side, in pixels", "${min(side, 1600)}") { t -> t.toIntOrNull()?.let { set(o.copy(side = it.coerceIn(64, side))) } ?: toast("Type a number") } }
+        section("File")
+        pickRow(Photos.Format.values().map { it to it.label }, o.format) { set(o.copy(format = it)) }
+        if (clear && o.format == Photos.Format.JPEG) note("JPEG cannot be see-through: the empty part will be saved white.")
+        if (o.format != Photos.Format.PNG) slide("Quality", 50, 100, o.quality, 95, onDone = { q -> set(outNow!!.copy(quality = q)) }) { outNow = outNow!!.copy(quality = it) }
+        else note("PNG keeps every pixel exactly. The file is larger.")
+        if (outMore) {
+            if (Photos.hasDetails(this, source)) { section("Camera details"); pickRow(listOf(Out.KEEP to "Keep", Out.NO_PLACE to "Without the place", Out.NONE to "Remove"), o.details) { set(o.copy(details = it)) } }
+            section("Border"); pickRow(listOf(0 to "None", 1 to "White", 2 to "Black"), o.border) { set(o.copy(border = it)) }
+            if (o.border != 0) slide("Width", 1, 15, o.borderSize, 4, onDone = { q -> set(outNow!!.copy(borderSize = q)) }) { outNow = outNow!!.copy(borderSize = it) }
+            section("Signature")
+            row(btn(if (o.sign.isBlank()) "Add your name" else o.sign) { ask("Your name, small, in the corner", o.sign) { set(o.copy(sign = it.take(40))) } }, *(if (o.sign.isNotBlank()) arrayOf<View>(btn("Remove") { set(o.copy(sign = "")) }) else emptyArray()))
+        }
+        weigh(o, size)
     }
 
-    private fun export(f: Photos.Format) {
+    /** Write the file for real, off to the side, and say how large it is. */
+    private fun weigh(o: Out, into: TextView) {
+        val run = ++outRun; val s = live(); val sc = Scene(s.base, s.layers.map { it.snap() }, s.texts.map { it.copy() })
+        try { scale.execute { if (run != outRun) return@execute
+            val t = try { val f = pressed ?: Compositor.full(sc).also { if (run == outRun || tool == "export") pressed = it }
+                if (run != outRun) return@execute
+                Exports.words(Exports.bytes(Exports.finish(f, o), o)) } catch (e: Throwable) { null }
+            runOnUiThread { if (run == outRun) into.text = if (t == null) "" else "The file will be $t" } } } catch (e: java.util.concurrent.RejectedExecutionException) { }
+    }
+
+    private fun export(o: Out) {
         if (Photos.needsGrant(this)) { requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), 41); toast("Allow storage once, then press Save again"); return }
-        val s = Scene(view.image!!, view.pLayers.map { it.snap() }, view.layers.map { it.copy() }); val side = outSide; val q = outQuality
+        val s = live(); val sc = Scene(s.base, s.layers.map { it.snap() }, s.texts.map { it.copy() }); o.keep(this)
+        saveDraftNow(); dirty = false
         runWork("Saving your photo") {
-            var out = Compositor.full(s)
-            if (side > 0) out = Mips.fit(out, side)
-            if (f == Photos.Format.JPEG && out.hasAlpha()) out = Bitmap.createBitmap(out.width, out.height, Bitmap.Config.ARGB_8888).also { val c = Canvas(it); c.drawColor(Color.WHITE); c.drawBitmap(out, 0f, 0f, null) }
-            val uri = Photos.save(this, out, "Candor_${System.currentTimeMillis()}", f, q)
-            val size = "${out.width} x ${out.height}"
-            runOnUiThread { if (uri != null) Photos.savedDialog(this, "Photo saved", "In your gallery, in the Candor folder, at $size.", listOf(uri), f.mime) else toast("Save failed") }
+            val b = Exports.finish(pressed ?: Compositor.full(sc), o); val src = source
+            val r = Photos.save(this, b, "Candor_${System.currentTimeMillis()}", o.format, o.quality, if (o.details != Out.NONE && Photos.hasDetails(this, src)) Photos.Details(src, o.details == Out.KEEP) else null)
+            if (r != null) Drafts.noteExport(shelf.dir, r.bytes, r.sha)
+            val lost = r != null && !r.details && o.details != Out.NONE && Photos.hasDetails(this, src)
+            runOnUiThread { if (r != null) Photos.savedDialog(this, "Photo saved", "In your gallery, in the Candor folder: ${b.width} x ${b.height}, ${Exports.words(r.bytes)}." + if (lost) " This phone could not write the camera details into this kind of file." else "", listOf(r.uri), o.format.mime) else toast("Save failed") }
         }
     }
 
     private fun saveDraftNow() {
-        val img = view.image ?: return; val orig = original ?: return
-        val texts = view.layers.map { it.copy() }; val players = view.pLayers.map { it.snap() }
-        // The id is fixed here, on the UI thread, before the write is queued.
-        val id = draftId ?: System.currentTimeMillis().toString().also { draftId = it }
-        val app = applicationContext
-        quietly { try { Drafts.save(app, id, img, orig, texts, players) } catch (e: Throwable) { /* the last good draft stays */ } }
+        if (view.image == null) return
+        val s = live(); val now = EditorState(s.ground, s.layers.map { it.snap() }, s.texts.map { it.copy() }, s.selected); val vs = versions; val sh = shelf
+        quietly { try { Drafts.save(sh, now, history, vs) } catch (e: Throwable) { android.util.Log.w("CANDOR", "draft", e) /* the last good draft stays */ } }
     }
 
     private fun exitEditor() {
-        if (view.image != null && (dirty || draftId == null)) { saveDraftNow(); dirty = false; toast("Draft saved") }
+        if (view.image != null && (dirty || !File(shelf.dir, "draft.json").exists())) { saveDraftNow(); dirty = false; toast("Draft saved") }
         finish()
     }
 
-    @Deprecated("Deprecated in Java") override fun onBackPressed() { if (tool == "export") selectTool("looks") else exitEditor() }
+    @Deprecated("Deprecated in Java") override fun onBackPressed() { if (tool == "export" || tool == "history") selectTool("looks") else exitEditor() }
 
     override fun onPause() { super.onPause(); if (dirty) { saveDraftNow(); dirty = false } }
 
     override fun onDestroy() {
         // Queued draft writes finish on their own thread; then the scratch folder goes.
-        val dir = histDir; quietly { dir.deleteRecursively() }
+        val dir = histDir; quietly { dir.deleteRecursively() }; outRun++; scale.shutdown()
         super.onDestroy()
     }
 }

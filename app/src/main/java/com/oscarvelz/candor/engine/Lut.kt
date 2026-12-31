@@ -99,45 +99,42 @@ class CubeLut(val name: String, val size: Int, val rgb: FloatArray, val id: Stri
  * float and in a perceptual space, then each pixel costs one lookup: the
  * price of an edit does not grow with the number of sliders moved.
  */
-class Lut private constructor(private val t: IntArray) {
+class Lut private constructor(private val t: FloatArray) {
 
-    /**
-     * Apply to rows y0 until y1. Tetrahedral interpolation keeps greys
-     * neutral. An ordered dither below half a step stops skies from banding.
-     */
-    fun apply(px: IntArray, w: Int, y0: Int, y1: Int, yBase: Int = 0) {
-        val t = t
-        for (y in y0 until y1) {
-            var i = y * w
-            val dy = ((y + yBase) and 7) shl 3
-            for (x in 0 until w) {
-                val c = px[i]
-                if (c ushr 24 == 0) { i++; continue }
-                val r = (c ushr 16) and 255; val g = (c ushr 8) and 255; val b = c and 255
-                val fr = FRAC[r]; val fg = FRAC[g]; val fb = FRAC[b]
-                val p = CELL[r] + CELL[g] * N + CELL[b] * N * N
-                val i0 = p * 3
-                val i7 = i0 + D111
-                val a: Int; val bI: Int; val f1: Int; val f2: Int; val f3: Int
-                if (fr >= fg) {
-                    if (fg >= fb) { a = D100; bI = D110; f1 = fr; f2 = fg; f3 = fb }
-                    else if (fr >= fb) { a = D100; bI = D101; f1 = fr; f2 = fb; f3 = fg }
-                    else { a = D001; bI = D101; f1 = fb; f2 = fr; f3 = fg }
-                } else {
-                    if (fb >= fg) { a = D001; bI = D011; f1 = fb; f2 = fg; f3 = fr }
-                    else if (fb >= fr) { a = D010; bI = D011; f1 = fg; f2 = fb; f3 = fr }
-                    else { a = D010; bI = D110; f1 = fg; f2 = fr; f3 = fb }
-                }
-                val w0 = 256 - f1; val w1 = f1 - f2; val w2 = f2 - f3
-                val ia = i0 + a; val ib = i0 + bI
-                val d = BAYER[dy or (x and 7)]
-                val nr = (t[i0] * w0 + t[ia] * w1 + t[ib] * w2 + t[i7] * f3 + d) shr 16
-                val ng = (t[i0 + 1] * w0 + t[ia + 1] * w1 + t[ib + 1] * w2 + t[i7 + 1] * f3 + d) shr 16
-                val nb = (t[i0 + 2] * w0 + t[ia + 2] * w1 + t[ib + 2] * w2 + t[i7 + 2] * f3 + d) shr 16
-                px[i] = (c and 0xFF000000.toInt()) or (nr shl 16) or (ng shl 8) or nb
-                i++
+    /** Apply to rows y0 until y1. Tetrahedral interpolation keeps greys neutral. */
+    fun apply(px: Px, y0: Int, y1: Int) {
+        val t = t; val R = px.r; val G = px.g; val B = px.b; val A = px.a
+        for (i in y0 * px.w until y1 * px.w) {
+            if (A[i] == 0f) continue
+            val r = R[i] * (N - 1); val g = G[i] * (N - 1); val b = B[i] * (N - 1)
+            var cr = r.toInt(); if (cr > N - 2) cr = N - 2
+            var cg = g.toInt(); if (cg > N - 2) cg = N - 2
+            var cb = b.toInt(); if (cb > N - 2) cb = N - 2
+            val fr = r - cr; val fg = g - cg; val fb = b - cb
+            val i0 = (cr + cg * N + cb * N * N) * 3
+            val i7 = i0 + D111
+            val a: Int; val bI: Int; val f1: Float; val f2: Float; val f3: Float
+            if (fr >= fg) {
+                if (fg >= fb) { a = D100; bI = D110; f1 = fr; f2 = fg; f3 = fb }
+                else if (fr >= fb) { a = D100; bI = D101; f1 = fr; f2 = fb; f3 = fg }
+                else { a = D001; bI = D101; f1 = fb; f2 = fr; f3 = fg }
+            } else {
+                if (fb >= fg) { a = D001; bI = D011; f1 = fb; f2 = fg; f3 = fr }
+                else if (fb >= fr) { a = D010; bI = D011; f1 = fg; f2 = fb; f3 = fr }
+                else { a = D010; bI = D110; f1 = fg; f2 = fr; f3 = fb }
             }
+            val w0 = 1f - f1; val w1 = f1 - f2; val w2 = f2 - f3
+            val ia = i0 + a; val ib = i0 + bI
+            R[i] = t[i0] * w0 + t[ia] * w1 + t[ib] * w2 + t[i7] * f3
+            G[i] = t[i0 + 1] * w0 + t[ia + 1] * w1 + t[ib + 1] * w2 + t[i7 + 1] * f3
+            B[i] = t[i0 + 2] * w0 + t[ia + 2] * w1 + t[ib + 2] * w2 + t[i7 + 2] * f3
         }
+    }
+
+    /** The same over eight-bit pixels. */
+    fun apply(px: IntArray, w: Int, y0: Int, y1: Int) {
+        val p = Px.of(px.copyOfRange(y0 * w, y1 * w), w, y1 - y0); apply(p, 0, y1 - y0)
+        p.pack(y0 = y0).copyInto(px, y0 * w)
     }
 
     companion object {
@@ -149,18 +146,6 @@ class Lut private constructor(private val t: IntArray) {
         private const val D101 = D100 + D001
         private const val D011 = D010 + D001
         private const val D111 = D100 + D010 + D001
-        private val CELL = IntArray(256) { min(it * (N - 1) / 255, N - 2) }
-        private val FRAC = IntArray(256) { (((it * (N - 1) / 255f) - CELL[it]) * 256f + 0.5f).toInt() }
-        private val BAYER = IntArray(64).also { b ->
-            for (y in 0..7) for (x in 0..7) {
-                var v = 0
-                for (k in 0..2) {
-                    val xb = (x shr k) and 1; val yb = (y shr k) and 1
-                    v = v or (((xb xor yb) shl 1 or yb) shl (2 * (2 - k)))
-                }
-                b[y * 8 + x] = 32768 + ((v - 31.5f) / 64f * 0.92f * 65536f).toInt()
-            }
-        }
 
         @Volatile private var lastKey: Grade? = null
         @Volatile private var lastLut: Lut? = null
@@ -175,7 +160,7 @@ class Lut private constructor(private val t: IntArray) {
         }
 
         fun bake(g: Grade): Lut {
-            val t = IntArray(N * N * N * 3)
+            val t = FloatArray(N * N * N * 3)
             val e = Eval(g)
             Par.rows(N, 1) { b0, b1 ->
                 val o = FloatArray(3); val s = FloatArray(3)
@@ -183,7 +168,7 @@ class Lut private constructor(private val t: IntArray) {
                     o[0] = r / (N - 1f); o[1] = gg / (N - 1f); o[2] = b / (N - 1f)
                     e.run(o, s)
                     val i = ((b * N + gg) * N + r) * 3
-                    for (c in 0..2) t[i + c] = (o[c].coerceIn(0f, 1f) * 65280f + 0.5f).toInt()
+                    for (c in 0..2) t[i + c] = o[c].coerceIn(0f, 1f)
                 }
             }
             return Lut(t)

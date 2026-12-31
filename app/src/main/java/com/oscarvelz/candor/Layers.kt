@@ -10,6 +10,7 @@ import com.oscarvelz.candor.engine.Matte
 import com.oscarvelz.candor.engine.Mode
 import com.oscarvelz.candor.engine.Par
 import com.oscarvelz.candor.engine.Place
+import com.oscarvelz.candor.engine.Px
 import com.oscarvelz.candor.engine.Planes
 import com.oscarvelz.candor.engine.Develop
 import com.oscarvelz.candor.engine.Surround
@@ -219,15 +220,15 @@ object Develops {
         val scale = 1f; val asp = w / h.toFloat(); val side = max(w, h)
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val m = (Develop.margin(g, Place(0f, 0f, 0f, 0f, scale, asp, side)) + 7) / 8 * 8
-        val rows = 640
+        val rows = Compositor.strip(w); val deep = src.config == Bitmap.Config.RGBA_F16
         val px = IntArray(w * (min(rows, h) + 2 * m))
         var y = 0
         while (y < h) {
             val n = min(rows, h - y)
             val a = max(0, y - m); val b = min(h, y + n + m)
-            src.getPixels(px, 0, w, 0, a, w, b - a)
-            Develop.run(px, w, b - a, g, sur, Place(0f, a / h.toFloat(), 1f / w, 1f / h, scale, asp, side))
-            out.setPixels(px, (y - a) * w, w, 0, y, w, n)
+            val part = if (deep) Compositor.read(Bitmap.createBitmap(src, 0, a, w, b - a)) else { src.getPixels(px, 0, w, 0, a, w, b - a); Px.of(px, w, b - a) }
+            Develop.run(part, g, sur, Place(0f, a / h.toFloat(), 1f / w, 1f / h, scale, asp, side))
+            part.pack(px, a); out.setPixels(px, (y - a) * w, w, 0, y, w, n)
             y += n
         }
         return out

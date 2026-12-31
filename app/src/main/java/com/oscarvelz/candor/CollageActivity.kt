@@ -282,7 +282,7 @@ class CollageActivity : Desk() {
         val s = state!!; val side = outSide
         runWork("Saving collage") {
             val out = CollageArt.render(s, shown.toList(), side, groundPhoto())
-            val uri = Photos.save(this, out, "Candor_collage_${System.currentTimeMillis()}", Photos.Format.JPEG)
+            val uri = Photos.save(this, out, "Candor_collage_${System.currentTimeMillis()}", Photos.Format.JPEG)?.uri
             runOnUiThread { if (uri != null) Photos.savedDialog(this, "Collage saved", "In your gallery, in the Candor folder, at ${out.width} x ${out.height}.", listOf(uri), "image/jpeg") else toast("Save failed") }
         }
     }

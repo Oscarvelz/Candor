@@ -420,8 +420,8 @@ object Ai {
 
     // ---------- enlarge (RealPLKSR, Real-ESRGAN) ----------
 
-    /** Longest side the enlarger takes at each factor: the result never passes 4096 px. */
-    fun upscaleLimit(factor: Int): Int = 4096 / factor
+    /** Can this phone hold the result? The photo is never made smaller first to make it fit. */
+    fun canEnlarge(ctx: Context, w: Int, h: Int, factor: Int): Boolean = w.toLong() * factor * h * factor <= max(16_800_000L, Photos.limit(ctx) * 5 / 4)
 
     /**
      * Enlarge 2x or 4x in tiles. The model always works at 4x; for 2x each
@@ -434,8 +434,7 @@ object Ai {
     }
 
     private fun upscaleNow(ctx: Context, src: Bitmap, factor: Int, name: String, onTile: (Int, Int) -> Boolean): Bitmap? {
-        val lim = upscaleLimit(factor)
-        val work = if (max(src.width, src.height) > lim) Mips.fit(src, lim) else src
+        val work = src
         val w = work.width; val h = work.height
         val f = factor; val sh = 4 / factor
         val out = Bitmap.createBitmap(w * f, h * f, Bitmap.Config.ARGB_8888)
