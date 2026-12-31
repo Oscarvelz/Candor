@@ -1,0 +1,244 @@
+package com.oscarvelz.candor.engine
+
+import org.junit.Assert.*
+import org.junit.Test
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/** The image maths, checked against its own definition and against brute force. No phone needed. */
+class EngineTest {
+    private fun rgb(r: Int, g: Int, b: Int, a: Int = 255) = (a shl 24) or (r shl 16) or (g shl 8) or b
+    private fun ch(c: Int, k: Int) = (c ushr (16 - 8 * k)) and 255
+
+    /** A made-up scene with sky, ground, edges, colour and fine grain. */
+    private fun scene(w: Int, h: Int, seed: Int = 1): IntArray {
+        var s = seed
+        fun rnd(n: Int): Int { s = s * 1103515245 + 12345; return ((s ushr 16) and 0x7FFF) % n }
+        return IntArray(w * h) { val x = it % w; val y = it / w; val n = rnd(13) - 6
+            val c = if (y < h / 2) intArrayOf(120 + y * 90 / h, 160 + y * 80 / h, 215) else if ((x / 9 + y / 9) % 2 == 0) intArrayOf(70, 105, 50) else intArrayOf(150, 120, 80)
+            if ((x - w / 2) * (x - w / 2) + (y - h / 2) * (y - h / 2) < h * h / 25) { c[0] = 225; c[1] = 170; c[2] = 140 }
+            rgb((c[0] + n).coerceIn(0, 255), (c[1] + n).coerceIn(0, 255), (c[2] + n).coerceIn(0, 255)) }
+    }
+    private fun place(w: Int, h: Int, y: Int = 0) = Place(0f, y / h.toFloat(), 1f / w, 1f / h, 1f, w / h.toFloat(), max(w, h))
+
+    // ---------- colour table ----------
+
+    @Test fun neutralTableChangesNothing() {
+        val lut = Lut.bake(Grade())
+        val px = IntArray(256 * 64) { rgb(it % 256, (it * 7) % 256, (it * 31) % 256) }
+        val out = px.copyOf(); lut.apply(out, 256, 0, 64)
+        assertArrayEquals(px, out)
+    }
+
+    @Test fun tableStaysCloseToTheExactMaths() {
+        // 31 looks, 1331 colours each, all three channels.
+        var worst = 0f; var sum = 0.0; var n = 0; var who = ""
+        for (l in Looks.all) {
+            val e = Lut.Eval(l.grade); val lut = Lut.bake(l.grade); val s = FloatArray(3)
+            for (r in 0..250 step 25) for (g in 0..250 step 25) for (b in 0..250 step 25) {
+                val o = floatArrayOf(r / 255f, g / 255f, b / 255f); e.run(o, s)
+                val p = intArrayOf(rgb(r, g, b)); lut.apply(p, 1, 0, 1)
+                for (k in 0..2) { val d = abs(ch(p[0], k) - o[k].coerceIn(0f, 1f) * 255f); sum += d; n++; if (d > worst) { worst = d; who = l.name } }
+            }
+        }
+        println("table vs exact: mean ${"%.3f".format(sum / n)} levels, worst ${"%.1f".format(worst)} ($who), $n samples")
+        assertTrue("mean ${sum / n}", sum / n < 0.6)
+    }
+
+    @Test fun greyStaysGreyUnderEveryNeutralSlider() {
+        for (p in listOf(P.EXPOSURE, P.CONTRAST, P.WHITES, P.BLACKS, P.FADE, P.VIBRANCE, P.SATURATION)) for (v in listOf(p.min, p.max)) {
+            val px = IntArray(256) { rgb(it, it, it) }; Lut.bake(Grade.of(p to v)).apply(px, 256, 0, 1)
+            for (c in px) assertTrue("${p.label} $v tints grey: ${Integer.toHexString(c)}", max(ch(c, 0), max(ch(c, 1), ch(c, 2))) - min(ch(c, 0), min(ch(c, 1), ch(c, 2))) <= 2)
+        }
+    }
+
+    @Test fun toneNeverReversesOrder() {
+        // A brighter grey must not come out darker, whatever the light sliders say.
+        for (p in listOf(P.EXPOSURE, P.CONTRAST, P.WHITES, P.BLACKS, P.FADE)) for (v in listOf(-100, -60, -25, 25, 60, 100)) {
+            if (v < p.min) continue
+            val e = Lut.Eval(Grade.of(p to v)); val s = FloatArray(3); var last = -1f
+            for (i in 0..400) { val o = floatArrayOf(i / 400f, i / 400f, i / 400f); e.run(o, s); assertTrue("${p.label} $v at $i", o[1] >= last - 1e-4f); last = o[1] }
+        }
+    }
+
+    @Test fun saturationZeroIsMono() {
+        val px = scene(64, 64); Lut.bake(Grade.of(P.SATURATION to -100)).apply(px, 64, 0, 64)
+        for (c in px) assertTrue(abs(ch(c, 0) - ch(c, 1)) <= 2 && abs(ch(c, 1) - ch(c, 2)) <= 2)
+    }
+
+    @Test fun curveIsMonotoneAndPassesItsPoints() {
+        val pts = listOf(Grade.Pt(0f, 0f), Grade.Pt(0.2f, 0.05f), Grade.Pt(0.25f, 0.6f), Grade.Pt(0.8f, 0.62f), Grade.Pt(1f, 1f))
+        val t = Grade.curveTable(pts, 1001)
+        for (i in 1 until t.size) assertTrue(t[i] >= t[i - 1] - 1e-6f)
+        for (p in pts) assertEquals(p.y, t[(p.x * 1000).toInt()], 0.004f)
+    }
+
+    @Test fun cubeFilesAreReadAndBadOnesRefused() {
+        val n = 5
+        val body = StringBuilder("TITLE \"x\"\n# note\nLUT_3D_SIZE $n\n")
+        for (b in 0 until n) for (g in 0 until n) for (r in 0 until n) body.append("${b / 4f} ${g / 4f} ${r / 4f}\n") // swaps red and blue
+        val c = CubeLut.parse("swap", body.toString())
+        val px = intArrayOf(rgb(200, 90, 20)); Lut.bake(Grade().apply { cube = c }).apply(px, 1, 0, 1)
+        assertEquals(20f, ch(px[0], 0).toFloat(), 1f); assertEquals(90f, ch(px[0], 1).toFloat(), 1f); assertEquals(200f, ch(px[0], 2).toFloat(), 1f)
+        for (bad in listOf("", "hello", "LUT_3D_SIZE 5\n0 0 0\n", "LUT_1D_SIZE 4\n0 0 0", "LUT_3D_SIZE 900\n", "LUT_3D_SIZE 2\n" + "0 0 x\n".repeat(8)))
+            try { CubeLut.parse("bad", bad); fail("accepted: $bad") } catch (e: IllegalArgumentException) { }
+    }
+
+    // ---------- develop ----------
+
+    @Test fun stripsMatchTheWholePicture() {
+        // The export works in strips and the screen in one piece. Both must give the same pixels.
+        val w = 420; val h = 700; val src = scene(w, h)
+        val g = Grade.of(P.EXPOSURE to 20, P.SHADOWS to 40, P.HIGHLIGHTS to -40, P.CLARITY to 40, P.TEXTURE to 30, P.SHARPEN to 60, P.DENOISE to 40,
+            P.VIGNETTE to -40, P.GRAIN to 30, P.GLOW to 30, P.HALATION to 40, P.DEHAZE to 30)
+        val sur = Surround.measure(src, w, h, g)
+        val whole = src.copyOf(); Develop.run(whole, w, h, g, sur, place(w, h))
+        val m = (Develop.margin(g, place(w, h)) + 7) / 8 * 8
+        val out = IntArray(w * h); var y = 0
+        while (y < h) { val n = min(160, h - y); val a = max(0, y - m); val b = min(h, y + n + m)
+            val p = src.copyOfRange(a * w, b * w); Develop.run(p, w, b - a, g, sur, place(w, h, a)); System.arraycopy(p, (y - a) * w, out, y * w, n * w); y += n }
+        var diff = 0; var many = 0
+        for (i in out.indices) { var d = 0; for (k in 0..2) d = max(d, abs(ch(out[i], k) - ch(whole[i], k))); diff = max(diff, d); if (d > 0) many++ }
+        println("strips vs whole: $many of ${w * h} pixels differ, by at most $diff of 255")
+        // Running sums start at a different row in each strip, so a rare pixel rounds the other way
+        // (measured: spread evenly over all rows). A seam would be a row where many differ at once.
+        val worstRow = (0 until h).maxOf { r -> (0 until w).count { out[r * w + it] != whole[r * w + it] } }
+        assertTrue("$many pixels differ, by up to $diff, $worstRow in one row", diff <= 4 && many < w * h / 1000 && worstRow < w / 50)
+    }
+
+    @Test fun shadowsLiftDarkAndLeaveBright() {
+        val w = 256; val h = 128; val px = IntArray(w * h) { if (it % w < 128) rgb(40, 40, 40) else rgb(225, 225, 225) }
+        val g = Grade.of(P.SHADOWS to 80); Develop.run(px, w, h, g, Surround.measure(px, w, h, g), place(w, h))
+        assertTrue(ch(px[h / 2 * w + 30], 0) > 60); assertTrue(abs(ch(px[h / 2 * w + 220], 0) - 225) <= 3)
+        // No halo: the bright side stays flat right up to the edge.
+        for (x in 132..250) assertTrue("halo at $x", abs(ch(px[h / 2 * w + x], 0) - 225) <= 8)
+    }
+
+    @Test fun noiseReductionLowersNoiseAndKeepsEdges() {
+        val w = 300; val h = 300; var s = 5
+        val px = IntArray(w * h) { s = s * 1103515245 + 12345; val n = ((s ushr 16) and 31) - 15; val v = (if (it % w < 150) 80 else 180) + n; rgb(v, v, v) }
+        fun dev(p: IntArray): Double { var a = 0.0; var b = 0.0; var c = 0; for (y in 50..250) for (x in 30..110) { val v = ch(p[y * w + x], 0).toDouble(); a += v; b += v * v; c++ }; return sqrt(b / c - (a / c) * (a / c)) }
+        val before = dev(px); Develop.run(px, w, h, Grade.of(P.DENOISE to 80), null, place(w, h))
+        println("noise: ${"%.1f".format(before)} -> ${"%.1f".format(dev(px))}")
+        assertTrue(dev(px) < before * 0.45)
+        var l = 0; var r = 0; for (y in 50..250) { l += ch(px[y * w + 140], 0); r += ch(px[y * w + 160], 0) }; assertTrue((r - l) / 201 > 90)
+    }
+
+    @Test fun oneCoreAndAllCoresAgree() {
+        val src = scene(500, 333); val g = Looks.byId("harbor")!!.grade; val s = Surround.measure(src, 500, 333, g)
+        val a = src.copyOf(); Develop.run(a, 500, 333, g, s, place(500, 333))
+        Par.limit = 1; val b = src.copyOf(); try { Develop.run(b, 500, 333, g, s, place(500, 333)) } finally { Par.limit = 0 }
+        assertArrayEquals(a, b)
+    }
+
+    @Test fun everyLookIsItsOwn() {
+        val src = scene(160, 120); val seen = HashMap<Int, String>()
+        assertEquals("ids repeat", Looks.all.size, Looks.all.map { it.id }.toSet().size)
+        assertTrue(Looks.all.all { it.family in Looks.families })
+        for (l in Looks.all) { val p = src.copyOf(); Develop.run(p, 160, 120, l.grade, Surround.measure(src, 160, 120, l.grade), place(160, 120))
+            assertFalse("${l.name} does nothing", p.contentEquals(src)); assertNull("${l.name} repeats another", seen.put(p.contentHashCode(), l.name)) }
+        println("${Looks.all.size} looks, all different")
+    }
+
+    // ---------- blend ----------
+
+    @Test fun blendModesMatchTheirFormula() {
+        val vals = intArrayOf(0, 1, 40, 64, 127, 128, 191, 200, 254, 255); var n = 0
+        for (m in Mode.values().filter { it.byChannel }) for (b in vals) for (s in vals) {
+            val d = intArrayOf(rgb(b, b, b)); Blend.over(d, intArrayOf(rgb(s, s, s)), 1, 1, m, 255)
+            assertEquals("${m.label} $b $s", Blend.channel(m, b / 255f, s / 255f).coerceIn(0f, 1f) * 255f, ch(d[0], 1).toFloat(), 0.51f); n++
+        }
+        // Known values from the W3C compositing formulas.
+        fun one(m: Mode, b: Int, s: Int): Int { val d = intArrayOf(rgb(b, b, b)); Blend.over(d, intArrayOf(rgb(s, s, s)), 1, 1, m, 255); return ch(d[0], 0) }
+        assertEquals(50, one(Mode.MULTIPLY, 100, 128)); assertEquals(178, one(Mode.SCREEN, 100, 128)); assertEquals(255, one(Mode.ADD, 200, 200)); assertEquals(60, one(Mode.DIFFERENCE, 100, 160))
+        println("$n blend pairs checked")
+    }
+
+    @Test fun colourModesKeepWhatTheyPromise() {
+        fun lum(c: Int) = (ch(c, 0) * 77 + ch(c, 1) * 151 + ch(c, 2) * 28) shr 8
+        for (b in intArrayOf(rgb(120, 90, 60), rgb(30, 140, 200), rgb(128, 128, 128))) for (s in intArrayOf(rgb(200, 40, 90), rgb(60, 180, 70))) {
+            for (m in listOf(Mode.HUE, Mode.SATURATION, Mode.COLOR)) { val d = intArrayOf(b); Blend.over(d, intArrayOf(s), 1, 1, m, 255); assertTrue("${m.label}", abs(lum(d[0]) - lum(b)) <= 3) }
+            val d = intArrayOf(b); Blend.over(d, intArrayOf(s), 1, 1, Mode.LUMINOSITY, 255); assertTrue(abs(lum(d[0]) - lum(s)) <= 3)
+        }
+    }
+
+    @Test fun alphaIsRespected() {
+        val d = intArrayOf(0, rgb(10, 20, 30), rgb(10, 20, 30, 128)); val s = intArrayOf(rgb(200, 100, 50, 128), 0, rgb(200, 100, 50, 128))
+        val o = d.copyOf(); Blend.over(o, s, 3, 1, Mode.MULTIPLY, 255)
+        assertEquals("over nothing the plain colour shows", s[0], o[0]); assertEquals("an empty source changes nothing", d[1], o[1]); assertEquals(192, o[2] ushr 24, 1)
+        val c = d.copyOf(); Blend.over(c, s, 3, 1, Mode.NORMAL, 255, atop = true); assertEquals("a clipped layer never adds area", 0, c[0]); assertEquals(128, c[2] ushr 24)
+    }
+    private fun assertEquals(a: Int, b: Int, tol: Int) = assertTrue("$a vs $b", abs(a - b) <= tol)
+
+    // ---------- masks, fill, blur ----------
+
+    @Test fun distanceMatchesBruteForce() {
+        val w = 61; val h = 47; var s = 9; val solid = BooleanArray(w * h) { s = s * 1103515245 + 12345; ((s ushr 16) and 63) == 0 }
+        val d = Matte.distance(solid, w, h)
+        for (y in 0 until h) for (x in 0 until w) { var best = Float.MAX_VALUE
+            for (i in solid.indices) if (solid[i]) { val dx = x - i % w; val dy = y - i / w; best = min(best, sqrt((dx * dx + dy * dy).toFloat())) }
+            assertEquals(best, d[y * w + x], 0.01f) }
+    }
+
+    @Test fun fillReplacesOnlyTheHoleAndContinuesThePattern() {
+        val w = 200; val h = 160
+        val px = IntArray(w * h) { if ((it / w / 8) % 2 == 0) rgb(200, 180, 150) else rgb(90, 70, 50) }        // stripes
+        val hole = BooleanArray(w * h) { val x = it % w; val y = it / w; x in 80..125 && y in 60..100 }
+        val dirty = px.copyOf(); for (i in hole.indices) if (hole[i]) dirty[i] = rgb(255, 0, 0)
+        val out = Fill.fill(dirty, w, h, hole)
+        var err = 0L; var n = 0
+        for (i in px.indices) if (hole[i]) { err += abs(ch(out[i], 0) - ch(px[i], 0)); n++ } else assertEquals(px[i], out[i])
+        println("stripe fill: mean error ${err / n} of 255 over $n missing pixels")
+        assertTrue("mean error ${err / n}", err / n < 25)
+        assertTrue("red leaked in", out.indices.none { hole[it] && ch(out[it], 0) - ch(out[it], 2) > 120 })
+    }
+
+    @Test fun refineFollowsTheEdgeOfThePhoto() {
+        // A mask that is 6 px off must land on the real edge.
+        val w = 200; val h = 120; val px = IntArray(w * h) { if (it % w < 100) rgb(40, 60, 40) else rgb(210, 190, 170) }
+        val m = FloatArray(w * h) { val x = it % w; ((x - 86) / 28f).coerceIn(0f, 1f) }
+        val o = Matte.refine(px, w, h, m, 12)
+        val row = 60 * w; assertTrue("inside ${o[row + 104]}", o[row + 104] > 0.8f); assertTrue("outside ${o[row + 95]}", o[row + 95] < 0.2f)
+    }
+
+    @Test fun lensLeavesTheSubjectAlone() {
+        val w = 160; val h = 120; val px = scene(w, h); val near = FloatArray(w * h) { if (it % w in 50..110) 1f else 0f }
+        val o = Lens.blur(px, w, h, near, 9f)
+        for (y in 0 until h) for (x in 50..110) assertEquals(px[y * w + x], o[y * w + x])
+        assertFalse(o.contentEquals(px))
+    }
+
+    // ---------- collage ----------
+
+    @Test fun everyLayoutFillsItsPage() {
+        var n = 0
+        for (k in 2..12) { val ls = Mosaic.layouts(k); assertTrue("$k photos: ${ls.size}", ls.size >= 4)
+            for (l in ls) for (shape in listOf(1f, 0.5625f, 1.7777f)) { val c = Mosaic.parse(l); assertEquals(l, k, c.count); assertEquals(l, c.toString())
+                val w = 1000f * shape; val h = 1000f; val b = Mosaic.boxes(c, w, h, 10f, 20f); assertEquals(k, b.size)
+                for (q in b) { assertTrue(q.w > 0 && q.h > 0 && q.l >= 19.9f && q.t >= 19.9f && q.r <= w - 19.9f && q.b <= h - 19.9f) }
+                for (i in b.indices) for (j in i + 1 until b.size) assertTrue("$l overlaps", b[i].r <= b[j].l + .01f || b[j].r <= b[i].l + .01f || b[i].b <= b[j].t + .01f || b[j].b <= b[i].t + .01f)
+                // With no gaps the boxes cover the page exactly.
+                assertEquals(w * h, Mosaic.boxes(c, w, h, 0f, 0f).sumOf { (it.w * it.h).toDouble() }.toFloat(), w * h * 1e-4f); n++ } }
+        println("$n layout and page pairs checked; layouts per count: " + (2..12).joinToString { "$it:${Mosaic.layouts(it).size}" })
+    }
+
+    @Test fun dividersMoveAndStop() {
+        val c = Mosaic.parse("r(1 c(1 1))"); val s = Mosaic.seams(c, 1000f, 1000f, 10f, 10f); assertEquals(2, s.size)
+        val b0 = Mosaic.boxes(c, 1000f, 1000f, 10f, 10f)[0].w; Mosaic.drag(s[0], 100f, 10f, 60f); assertEquals(b0 + 100, Mosaic.boxes(c, 1000f, 1000f, 10f, 10f)[0].w, 0.5f)
+        Mosaic.drag(Mosaic.seams(c, 1000f, 1000f, 10f, 10f)[0], 5000f, 10f, 60f); assertEquals(60f, Mosaic.boxes(c, 1000f, 1000f, 10f, 10f)[1].w, 0.5f)
+    }
+
+    @Test fun arrangeCropsLessThanTheOrderGiven() {
+        val photos = listOf(0.66f, 1.5f, 1.5f, 0.66f, 1f, 1.77f); var a = 0f; var b = 0f
+        for (l in Mosaic.layouts(6)) { val x = Mosaic.boxes(Mosaic.parse(l), 1000f, 1000f, 10f, 10f); val o = Mosaic.arrange(photos, x); assertEquals(6, o.toSet().size)
+            for (i in 0..5) { a += Mosaic.loss(photos[i], x[i].w / x[i].h); b += Mosaic.loss(photos[o[i]], x[i].w / x[i].h) } }
+        println("crop loss as given ${"%.2f".format(a)}, arranged ${"%.2f".format(b)}"); assertTrue(b < a)
+    }
+
+    @Test fun autoLiftsADarkPhotoAndCalmsABrightOne() {
+        assertTrue(Auto.of(IntArray(1000) { val v = it * 90 / 1000; rgb(v, v, v) })[P.EXPOSURE] > 5)
+        assertTrue(Auto.of(IntArray(1000) { val v = 180 + it * 75 / 1000; rgb(v, v, v) })[P.EXPOSURE] < 0)
+    }
+}

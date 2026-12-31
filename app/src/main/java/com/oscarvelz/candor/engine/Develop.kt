@@ -1,0 +1,291 @@
+package com.oscarvelz.candor.engine
+
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * What a pixel cannot know by itself: the light around it. Measured once
+ * on a picture of at most 512 px and shared by the preview, by every
+ * strip of the export and by every zoom level, so all three agree.
+ */
+class Surround(val w: Int, val h: Int, val a: FloatArray, val b: FloatArray,
+               val haze: FloatArray?, val air: Float,
+               val glow: Array<FloatArray>?, val hal: FloatArray?) {
+    companion object {
+        const val SIZE = 512
+
+        fun measure(px: IntArray, w: Int, h: Int, g: Grade): Surround? {
+            if (!g.hasLocal) return null
+            val n = w * h
+            val y = FloatArray(n) { Planes.luma(px[it]) }
+            val side = max(w, h)
+            val r = max(2, side / 28)
+            val (a, b) = Planes.guided(y, y, w, h, r, 0.012f)
+            var haze: FloatArray? = null; var air = 1f
+            if (g[P.DEHAZE] != 0f) {
+                // Dark channel: haze is where even the darkest colour is bright.
+                val d = FloatArray(n) { val c = px[it]
+                    min((c ushr 16) and 255, min((c ushr 8) and 255, c and 255)) / 255f }
+                val rr = max(1, side / 90)
+                // Smallest value nearby, then largest of those: closes over twigs and
+                // antennas without spreading a dark edge into the sky as a halo.
+                val m = spread(spread(d, w, h, rr, false), w, h, rr, true)
+                val hist = IntArray(256); for (v in m) hist[(v * 255).toInt()]++
+                var left = max(1, n / 200); var k = 255
+                while (k > 0 && left > 0) { left -= hist[k]; k-- }
+                air = max(0.6f, (k + 1) / 255f)
+                val (ha, hb) = Planes.guided(y, m, w, h, r, 0.002f)
+                haze = FloatArray(n) { ((ha[it] * y[it] + hb[it]) / air).coerceIn(0f, 1f) }
+            }
+            var glow: Array<FloatArray>? = null
+            if (g[P.GLOW] > 0f) {
+                glow = Array(3) { c -> FloatArray(n) { i ->
+                    val v = ((px[i] ushr (16 - 8 * c)) and 255) / 255f
+                    v * Lut.Eval.smooth(0.30f, 0.95f, y[i])
+                }.also { Planes.gauss(it, w, h, side / 34f) } }
+            }
+            var hal: FloatArray? = null
+            if (g[P.HALATION] > 0f) {
+                hal = FloatArray(n) { Lut.Eval.smooth(0.72f, 0.98f, y[it]) }
+                Planes.gauss(hal, w, h, side / 62f)
+                // Only the spill counts: the light itself keeps its colour.
+                for (i in 0 until n) hal[i] = hal[i] * (1f - 0.75f * Lut.Eval.smooth(0.72f, 0.98f, y[i]))
+            }
+            return Surround(w, h, a, b, haze, air, glow, hal)
+        }
+
+        private fun spread(p: FloatArray, w: Int, h: Int, r: Int, up: Boolean): FloatArray {
+            val t = FloatArray(w * h); val o = FloatArray(w * h)
+            Par.rows(h) { y0, y1 -> for (y in y0 until y1) for (x in 0 until w) {
+                var v = p[y * w + x]
+                for (i in max(0, x - r)..min(w - 1, x + r)) { val q = p[y * w + i]; if (if (up) q > v else q < v) v = q }
+                t[y * w + x] = v } }
+            Par.rows(h) { y0, y1 -> for (y in y0 until y1) for (x in 0 until w) {
+                var v = t[y * w + x]
+                for (j in max(0, y - r)..min(h - 1, y + r)) { val q = t[j * w + x]; if (if (up) q > v else q < v) v = q }
+                o[y * w + x] = v } }
+            return o
+        }
+    }
+}
+
+/** Where a block of pixels sits in the picture, in 0..1, and how large it is drawn. */
+class Place(val u0: Float, val v0: Float, val du: Float, val dv: Float,
+            /** output pixels per picture pixel */ val scale: Float,
+            /** picture width / height, for round vignettes */ val aspect: Float,
+            /** longest side of the picture in its own pixels */ val side: Int)
+
+object Develop {
+
+    /** Rows of context a strip needs above and below itself. */
+    fun margin(g: Grade, p: Place): Int {
+        if (!g.hasFine) return 0
+        var m = 0f
+        // The three steps feed each other, so their reaches add up.
+        if (g[P.TEXTURE] != 0f) m += texR(p) * 3f + 3
+        if (g[P.SHARPEN] > 0f) m += 0.85f * p.scale * max(1f, p.side / 3600f) * 3f + 3
+        if (g[P.DENOISE] > 0f) m += noiseR(p) * 4f + 2
+        return ceil(m).toInt() + 1
+    }
+
+    private fun texR(p: Place) = max(1.2f, p.side / 900f) * p.scale
+    private fun noiseR(p: Place): Int = max(1, Math.round(max(1.5f, p.side / 1600f) * p.scale))
+
+    /** The whole recipe over a block of straight-alpha ARGB pixels, in place. */
+    fun run(px: IntArray, w: Int, h: Int, g: Grade, s: Surround?, p: Place) {
+        if (g.isNeutral) return
+        if (g.hasFine) fine(px, w, h, g, p)
+        if (s != null && g.hasLocal) local(px, w, h, g, s, p)
+        if (g.hasColor) { val lut = Lut.of(g); Par.rows(h) { a, b -> lut.apply(px, w, a, b) } }
+        if (s != null && (s.glow != null || s.hal != null)) light(px, w, h, g, s, p)
+        if (g.hasFinish) finish(px, w, h, g, p)
+    }
+
+    // ---------- noise, texture, sharpness ----------
+
+    private fun fine(px: IntArray, w: Int, h: Int, g: Grade, p: Place) {
+        val n = w * h
+        val y = FloatArray(n)
+        Par.rows(h) { a, b -> for (i in a * w until b * w) y[i] = Planes.luma(px[i]) }
+        val out = y.copyOf()
+        val nz = g[P.DENOISE] / 100f
+        // Below this scale the grain of the file is already averaged away on screen.
+        if (nz > 0f && p.scale > 0.22f) {
+            val r = noiseR(p)
+            val eps = 0.0002f + nz * nz * 0.0055f
+            val (ga, gb) = Planes.guided(y, y, w, h, r, eps)
+            Par.rows(h) { a, b -> for (i in a * w until b * w) out[i] = y[i] + (ga[i] * y[i] + gb[i] - y[i]) * min(1f, nz * 1.4f) }
+            // Colour speckle goes first and hardest: the eye misses it least.
+            val k = min(1f, nz * 1.8f)
+            val cr = FloatArray(n); val cb = FloatArray(n)
+            Par.rows(h) { a, b -> for (i in a * w until b * w) { val c = px[i]
+                cr[i] = ((c ushr 16) and 255) / 255f - y[i]; cb[i] = (c and 255) / 255f - y[i] } }
+            val (ra, rb) = Planes.guided(y, cr, w, h, r * 2, 0.0008f)
+            val (ba, bb) = Planes.guided(y, cb, w, h, r * 2, 0.0008f)
+            Par.rows(h) { a, b -> for (i in a * w until b * w) {
+                val rr = cr[i] + (ra[i] * y[i] + rb[i] - cr[i]) * k
+                val bb2 = cb[i] + (ba[i] * y[i] + bb[i] - cb[i]) * k
+                val l = y[i]
+                val gg = (-0.299f * rr - 0.114f * bb2) / 0.587f
+                px[i] = pack(px[i], (l + rr) * 255f, (l + gg) * 255f, (l + bb2) * 255f)
+            } }
+        }
+        val tex = g[P.TEXTURE] / 100f
+        val tr = texR(p)
+        if (tex != 0f && tr >= 0.4f) {
+            val bl = out.copyOf(); Planes.gauss(bl, w, h, tr)
+            Par.rows(h) { a, b -> for (i in a * w until b * w) {
+                val d = out[i] - bl[i]
+                // Strong edges are left alone, so there is no halo.
+                out[i] += if (tex > 0) d * tex * 1.5f / (1f + abs(d) * 14f) else d * tex * 0.85f / (1f + abs(d) * 9f)
+            } }
+        }
+        val sh = g[P.SHARPEN] / 100f
+        val sr = 0.85f * p.scale * max(1f, p.side / 3600f)
+        if (sh > 0f && sr >= 0.32f) {
+            val bl = out.copyOf(); Planes.gauss(bl, w, h, sr)
+            Par.rows(h) { a, b -> for (i in a * w until b * w) {
+                val d = out[i] - bl[i]
+                val gate = Lut.Eval.smooth(0.002f, 0.012f, abs(d))          // flat skies stay flat
+                val e = d * sh * 2.6f * gate
+                out[i] += e.coerceIn(-0.14f, 0.10f)                          // no white outlines
+            } }
+        }
+        Par.rows(h) { a, b -> for (i in a * w until b * w) {
+            val d = (out[i] - y[i]) * 255f
+            if (d != 0f) { val c = px[i]
+                px[i] = pack(c, ((c ushr 16) and 255) + d, ((c ushr 8) and 255) + d, (c and 255) + d) }
+        } }
+    }
+
+    private fun pack(c: Int, r: Float, g: Float, b: Float): Int =
+        (c and 0xFF000000.toInt()) or (clip(r) shl 16) or (clip(g) shl 8) or clip(b)
+
+    private fun clip(v: Float): Int { val i = (v + 0.5f).toInt(); return if (i < 0 || v < 0f) 0 else if (i > 255) 255 else i }
+
+    // ---------- shadows, highlights, clarity, haze ----------
+
+    private fun local(px: IntArray, w: Int, h: Int, g: Grade, s: Surround, p: Place) {
+        val sh = g[P.SHADOWS] / 100f; val hi = g[P.HIGHLIGHTS] / 100f
+        val cl = g[P.CLARITY] / 100f; val dh = g[P.DEHAZE] / 100f
+        if (sh == 0f && hi == 0f && cl == 0f && dh == 0f) return
+        Par.rows(h) { y0, y1 ->
+            val sm = Planes.Sampler(s.w, s.h)
+            for (yy in y0 until y1) {
+                sm.row(p.v0 + (yy + 0.5f) * p.dv)
+                var i = yy * w
+                for (x in 0 until w) {
+                    val c = px[i]
+                    if (c ushr 24 == 0) { i++; continue }
+                    sm.col(p.u0 + (x + 0.5f) * p.du)
+                    var r = ((c ushr 16) and 255) / 255f; var gg = ((c ushr 8) and 255) / 255f; var b = (c and 255) / 255f
+                    val y = r * 0.299f + gg * 0.587f + b * 0.114f
+                    val base = (sm.at(s.a) * y + sm.at(s.b)).coerceIn(0f, 1f)
+                    if (dh != 0f) {
+                        val hz = sm.at(s.haze!!)
+                        if (dh > 0) {
+                            val t = max(0.3f, 1f - dh * 0.66f * hz)
+                            r = (r - s.air) / t + s.air; gg = (gg - s.air) / t + s.air; b = (b - s.air) / t + s.air
+                        } else {
+                            val m = -dh * (0.18f + 0.5f * hz)
+                            r += (0.92f - r) * m; gg += (0.92f - gg) * m; b += (0.92f - b) * m
+                        }
+                    }
+                    if (sh != 0f || hi != 0f || cl != 0f) {
+                        val q = 1f - base
+                        val nb = base + sh * 1.30f * base * q * q * q + hi * 1.25f * q * base * base * base
+                        val d = y - base
+                        val mid = 4f * base * q
+                        val ny = nb + d * (1f + cl * (if (cl > 0) 1.05f else 0.7f) * (0.35f + 0.65f * mid))
+                        // Scale the colour with its light; a small add keeps noise in deep black quiet.
+                        val k = (max(ny, 0f) + 0.012f) / (y + 0.012f)
+                        r *= k; gg *= k; b *= k
+                    }
+                    px[i] = pack(c, r * 255f, gg * 255f, b * 255f)
+                    i++
+                }
+            }
+        }
+    }
+
+    private fun light(px: IntArray, w: Int, h: Int, g: Grade, s: Surround, p: Place) {
+        val gl = g[P.GLOW] / 100f * 0.75f; val ha = g[P.HALATION] / 100f
+        Par.rows(h) { y0, y1 ->
+            val sm = Planes.Sampler(s.w, s.h)
+            for (yy in y0 until y1) {
+                sm.row(p.v0 + (yy + 0.5f) * p.dv)
+                var i = yy * w
+                for (x in 0 until w) {
+                    val c = px[i]
+                    sm.col(p.u0 + (x + 0.5f) * p.du)
+                    var r = ((c ushr 16) and 255) / 255f; var gg = ((c ushr 8) and 255) / 255f; var b = (c and 255) / 255f
+                    s.glow?.let { m ->
+                        r = 1f - (1f - r) * (1f - sm.at(m[0]) * gl)
+                        gg = 1f - (1f - gg) * (1f - sm.at(m[1]) * gl)
+                        b = 1f - (1f - b) * (1f - sm.at(m[2]) * gl)
+                    }
+                    s.hal?.let { m ->
+                        val v = sm.at(m) * ha
+                        r = 1f - (1f - r) * (1f - min(v * 0.85f, 1f)); gg = 1f - (1f - gg) * (1f - v * 0.24f); b = 1f - (1f - b) * (1f - v * 0.06f)
+                    }
+                    px[i] = pack(c, r * 255f, gg * 255f, b * 255f)
+                    i++
+                }
+            }
+        }
+    }
+
+    // ---------- vignette, grain ----------
+
+    private fun hash(x: Int, y: Int): Float {
+        var h = x * 374761393 + y * 668265263
+        h = (h xor (h ushr 13)) * 1274126177
+        h = h xor (h ushr 16)
+        val a = (h and 0xFFFF) / 65535f; val b = ((h ushr 16) and 0xFFFF) / 65535f
+        return a + b - 1f                            // triangular, like clumped silver
+    }
+
+    private fun finish(px: IntArray, w: Int, h: Int, g: Grade, p: Place) {
+        val vg = g[P.VIGNETTE] / 100f; val gr = g[P.GRAIN] / 100f
+        // Grain is laid on the picture, not on the screen: it keeps its size at every export.
+        val cells = min(1500f, p.side.toFloat())
+        val cx = if (p.aspect >= 1) cells else cells * p.aspect
+        val cy = if (p.aspect >= 1) cells / p.aspect else cells
+        // Drawn smaller than a grain, several grains share a pixel and average out.
+        val per = cells / (p.side * p.scale)
+        val amp = gr * 46f / max(1f, per)
+        Par.rows(h) { y0, y1 ->
+            for (yy in y0 until y1) {
+                val v = p.v0 + (yy + 0.5f) * p.dv
+                val gy = v * cy; val iy = kotlin.math.floor(gy).toInt(); val fy = gy - iy
+                val vy = (v - 0.5f) * 2f
+                var i = yy * w
+                for (x in 0 until w) {
+                    val c = px[i]
+                    if (c ushr 24 == 0) { i++; continue }
+                    val u = p.u0 + (x + 0.5f) * p.du
+                    var r = ((c ushr 16) and 255).toFloat(); var gg = ((c ushr 8) and 255).toFloat(); var b = (c and 255).toFloat()
+                    if (vg != 0f) {
+                        val ux = (u - 0.5f) * 2f
+                        val e = Lut.Eval.smooth(0.18f, 1.9f, ux * ux + vy * vy)
+                        if (vg < 0) { val k = 1f + vg * 0.92f * e; r *= k; gg *= k; b *= k }
+                        else { val k = vg * 0.85f * e; r += (255f - r) * k; gg += (255f - gg) * k; b += (255f - b) * k }
+                    }
+                    if (gr > 0f) {
+                        val gx = u * cx; val ix = kotlin.math.floor(gx).toInt(); val fx = gx - ix
+                        val n0 = hash(ix, iy) * (1 - fx) + hash(ix + 1, iy) * fx
+                        val n1 = hash(ix, iy + 1) * (1 - fx) + hash(ix + 1, iy + 1) * fx
+                        val y = (r * 0.299f + gg * 0.587f + b * 0.114f) / 255f
+                        // Film shows its grain in the midtones, least in clean white and deep black.
+                        val z = (n0 * (1 - fy) + n1 * fy) * amp * (0.30f + 2.8f * y * (1f - y))
+                        r += z; gg += z; b += z
+                    }
+                    px[i] = pack(c, r, gg, b)
+                    i++
+                }
+            }
+        }
+    }
+}

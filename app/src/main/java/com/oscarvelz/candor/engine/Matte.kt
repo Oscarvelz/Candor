@@ -1,0 +1,138 @@
+package com.oscarvelz.candor.engine
+
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/** Masks: sharpen a soft model mask to the photo's own edges, feather, outline. */
+object Matte {
+
+    /**
+     * A model answers at 256 to 1024 px. This re-draws its edge along the
+     * edges of the photo itself: in the uncertain band the mask follows the
+     * picture (guided filter), everywhere else it stays what the model said.
+     */
+    fun refine(px: IntArray, w: Int, h: Int, mask: FloatArray, radius: Int = max(3, max(w, h) / 180)): FloatArray {
+        val y = FloatArray(w * h)
+        Par.rows(h) { a, b -> for (i in a * w until b * w) y[i] = Planes.luma(px[i]) }
+        val (ga, gb) = Planes.guided(y, mask, w, h, radius, 0.0006f)
+        val band = mask.copyOf()
+        // How undecided is the neighbourhood? 0 deep inside or outside, 1 on the edge.
+        Planes.gauss(band, w, h, radius * 0.9f)
+        val out = FloatArray(w * h)
+        Par.rows(h) { a, b -> for (i in a * w until b * w) {
+            val u = Lut.Eval.smooth(0.02f, 0.25f, band[i] * (1 - band[i]) * 4f)
+            var g = (ga[i] * y[i] + gb[i]).coerceIn(0f, 1f)
+            g = Lut.Eval.smooth(0.06f, 0.94f, g)
+            out[i] = (mask[i] + (g - mask[i]) * u).coerceIn(0f, 1f)
+        } }
+        return out
+    }
+
+    /**
+     * Take the old background's colour out of half-transparent edge pixels,
+     * so hair cut from a green lawn does not carry a green rim. In place.
+     */
+    fun cleanEdges(px: IntArray, w: Int, h: Int, alpha: FloatArray, sigma: Float = max(2f, max(w, h) / 220f)) {
+        val n = w * h
+        var x0 = w; var x1 = -1; var y0 = h; var y1 = -1
+        for (y in 0 until h) for (x in 0 until w) { val a = alpha[y * w + x]
+            if (a > 0.02f && a < 0.98f) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y } }
+        if (x1 < 0) return
+        val fa = FloatArray(n) { val a = alpha[it]; a * a }
+        val wa = fa.copyOf(); Planes.gauss(wa, w, h, sigma)
+        val ba = FloatArray(n) { val a = 1 - alpha[it]; a * a }
+        val wb = ba.copyOf(); Planes.gauss(wb, w, h, sigma)
+        val res = Array(3) { c ->
+            val sh = 16 - 8 * c
+            val f = FloatArray(n) { ((px[it] ushr sh) and 255) / 255f * fa[it] }; Planes.gauss(f, w, h, sigma)
+            val b = FloatArray(n) { ((px[it] ushr sh) and 255) / 255f * ba[it] }; Planes.gauss(b, w, h, sigma)
+            for (i in 0 until n) {
+                val a = alpha[i]
+                val v = ((px[i] ushr sh) and 255) / 255f
+                if (a <= 0.02f || a >= 0.98f || wa[i] < 1e-4f) { f[i] = v; continue }
+                val ff = f[i] / wa[i]; val bb = if (wb[i] > 1e-4f) b[i] / wb[i] else ff
+                f[i] = (ff + a * (v - a * ff - (1 - a) * bb)).coerceIn(0f, 1f)
+            }
+            f
+        }
+        for (i in 0 until n) if (alpha[i] > 0.02f && alpha[i] < 0.98f)
+            px[i] = (px[i] and 0xFF000000.toInt()) or ((res[0][i] * 255 + .5f).toInt() shl 16) or
+                ((res[1][i] * 255 + .5f).toInt() shl 8) or (res[2][i] * 255 + .5f).toInt()
+    }
+
+    /** Distance in pixels from every point to the nearest solid pixel (exact, two linear passes). */
+    fun distance(solid: BooleanArray, w: Int, h: Int): FloatArray {
+        val inf = 1e12f
+        val g = FloatArray(w * h) { if (solid[it]) 0f else inf }
+        fun edt(f: FloatArray, n: Int, d: FloatArray, v: IntArray, z: FloatArray) {
+            var k = 0; v[0] = 0; z[0] = -inf; z[1] = inf
+            for (q in 1 until n) {
+                var s: Float
+                while (true) {
+                    val p = v[k]
+                    s = ((f[q] + q.toFloat() * q) - (f[p] + p.toFloat() * p)) / (2f * q - 2f * p)
+                    if (s <= z[k] && k > 0) k-- else break
+                }
+                if (s <= z[k]) { v[0] = q; z[0] = -inf; z[1] = inf; k = 0 } else { k++; v[k] = q; z[k] = s; z[k + 1] = inf }
+            }
+            k = 0
+            for (q in 0 until n) { while (z[k + 1] < q) k++; val t = q - v[k]; d[q] = t.toFloat() * t + f[v[k]] }
+        }
+        Par.rows(w, 32) { a, b ->
+            val f = FloatArray(h); val d = FloatArray(h); val v = IntArray(h); val z = FloatArray(h + 1)
+            for (x in a until b) { for (y in 0 until h) f[y] = g[y * w + x]; edt(f, h, d, v, z); for (y in 0 until h) g[y * w + x] = min(d[y], inf) }
+        }
+        Par.rows(h) { a, b ->
+            val f = FloatArray(w); val d = FloatArray(w); val v = IntArray(w); val z = FloatArray(w + 1)
+            for (y in a until b) { System.arraycopy(g, y * w, f, 0, w); edt(f, w, d, v, z); for (x in 0 until w) g[y * w + x] = sqrt(d[x]) }
+        }
+        return g
+    }
+}
+
+/** Background blur with the character of a lens: discs of light, brighter where the light was bright. */
+object Lens {
+    /**
+     * [near] 1 = in focus, 0 = fully out. Gathers along a disc in linear
+     * light; sharp pixels never leak into the blur around them.
+     */
+    fun blur(px: IntArray, w: Int, h: Int, near: FloatArray, maxR: Float, shine: Float = 0.6f): IntArray {
+        if (maxR < 0.6f) return px.copyOf()
+        val n = w * h
+        val lin = FloatArray(256) { Col.toLin(it / 255f) }
+        // A golden-angle spiral: even cover of the disc from few taps.
+        val taps = (18 + maxR * 4.5f).toInt().coerceIn(24, 96)
+        val tx = FloatArray(taps); val ty = FloatArray(taps); val tr = FloatArray(taps)
+        for (i in 0 until taps) { val r = sqrt((i + 0.5f) / taps); val a = i * 2.3999632f
+            tx[i] = r * kotlin.math.cos(a); ty[i] = r * kotlin.math.sin(a); tr[i] = r }
+        val coc = FloatArray(n) { (1f - near[it]).coerceIn(0f, 1f) * maxR }
+        val out = IntArray(n)
+        Par.rows(h, 8) { y0, y1 ->
+            for (y in y0 until y1) for (x in 0 until w) {
+                val i = y * w + x
+                val c0 = px[i]
+                val rc = coc[i]
+                if (rc < 0.6f) { out[i] = c0; continue }
+                var r = lin[(c0 ushr 16) and 255]; var g = lin[(c0 ushr 8) and 255]; var b = lin[c0 and 255]; var s = 1f
+                for (k in 0 until taps) {
+                    val xx = (x + tx[k] * rc + 0.5f).toInt(); val yy = (y + ty[k] * rc + 0.5f).toInt()
+                    if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue
+                    val j = yy * w + xx
+                    // A tap counts only if its own blur is wide enough to reach here.
+                    val reach = coc[j] - tr[k] * rc * 0.75f
+                    if (reach <= 0f) continue
+                    val c = px[j]
+                    val cr = lin[(c ushr 16) and 255]; val cg = lin[(c ushr 8) and 255]; val cb = lin[c and 255]
+                    val m = max(cr, max(cg, cb))
+                    val q = min(1f, reach) * (1f + shine * 9f * m * m * m * m)
+                    r += cr * q; g += cg * q; b += cb * q; s += q
+                }
+                out[i] = (c0 and 0xFF000000.toInt()) or (GAM[(r / s * 4095f).toInt().coerceIn(0, 4095)] shl 16) or
+                    (GAM[(g / s * 4095f).toInt().coerceIn(0, 4095)] shl 8) or GAM[(b / s * 4095f).toInt().coerceIn(0, 4095)]
+            }
+        }
+        return out
+    }
+    private val GAM = IntArray(4096) { (Col.toGam(it / 4095f) * 255f + 0.5f).toInt().coerceIn(0, 255) }
+}
