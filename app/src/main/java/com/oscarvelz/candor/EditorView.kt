@@ -683,7 +683,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
 
     private fun down(e: MotionEvent, b: Bitmap) {
         val p = toImage(e.x, e.y)
-        if (pickOnce != null) { return }
+        if (pickOnce != null) { grab = 0; return }
         if (brushMode) { strokeWait = p; brushAt = p; invalidate(); return }
         when (mode) {
             EditMode.MASK -> maskGrab(e)
@@ -728,6 +728,7 @@ class EditorView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
 
     private fun move(e: MotionEvent, b: Bitmap) {
         val p = toImage(e.x, e.y)
+        if (pickOnce != null) return
         if (brushMode) {
             brushAt = p
             // A pen cannot be the start of a pinch, so it paints at once.
