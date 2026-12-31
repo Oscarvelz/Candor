@@ -358,17 +358,29 @@ object Ai {
     // ---------- sky ----------
 
     /** Where the sky is, white = sky, or all black when there is none. */
-    fun sky(ctx: Context, src: Bitmap): Bitmap = job(Pack.DEPTH) {
-        // The depth model was taught that the sky is endlessly far: it answers exactly nothing there, and more than nothing everywhere else.
-        val size = 518; val sess = session(ctx, Pack.DEPTH)
-        val raw = fTensor(square(src, size, size), longArrayOf(1, 3, size.toLong(), size.toLong())).use { t -> sess.run(mapOf(sess.inputNames.first() to t)).use { first(it) } }
-        val far = max(1e-3f, raw.max()); val m = FloatArray(raw.size) { 1f - Lut.Eval.smooth(0.0015f, 0.014f, raw[it] / far) }
+    fun sky(ctx: Context, src: Bitmap): Bitmap {
+        // The depth model was taught that the sky is endlessly far: it answers exactly nothing there, and more than nothing nearly everywhere else.
+        val size = 518
+        val m = job(Pack.DEPTH) { val sess = session(ctx, Pack.DEPTH)
+            val raw = fTensor(square(src, size, size), longArrayOf(1, 3, size.toLong(), size.toLong())).use { t -> sess.run(mapOf(sess.inputNames.first() to t)).use { first(it) } }
+            val far = max(1e-3f, raw.max()); FloatArray(raw.size) { 1f - Lut.Eval.smooth(0.0015f, 0.014f, raw[it] / far) } }
         Matte.tidy(m, size, size, 0.01f)
-        if (m.count { it > 0.5f } < m.size / 250) return@job grayBitmap(FloatArray(16), 4, 4)
+        if (m.count { it > 0.5f } < m.size / 250) return grayBitmap(FloatArray(16), 4, 4)
+        // Far hills and hazy water can be endlessly far too. The selecting model, asked about the middle of that area, knows where the sky ends.
+        if (Pack.has(ctx, Pack.SAM_ENC) && Pack.has(ctx, Pack.SAM_DEC)) try { job(Pack.SAM_DEC) {
+            val away = Matte.distance(BooleanArray(m.size) { val x = it % size; val y = it / size; m[it] <= 0.9f || x == 0 || y == 0 || x == size - 1 || y == size - 1 }, size, size); val at = ArrayList<PointF>()
+            repeat(3) { var best = 6f; var i = -1; for (k in away.indices) { val v = away[k] * (1 - 0.6f * (k / size) / size); if (v > best) { best = v; i = k } }
+                if (i >= 0) { val x = i % size; val y = i / size; at.add(PointF((x + 0.5f) * src.width / size, (y + 0.5f) * src.height / size)); for (k in away.indices) { val dx = k % size - x; val dy = k / size - y; if (dx * dx + dy * dy < 130 * 130) away[k] = 0f } } }
+            if (at.isNotEmpty()) {
+                if (samSrc !== src || samWhole == null) { samNear = null; samAsk = null; samWhole = look(ctx, src, Rect(0, 0, src.width, src.height)); samSrc = src }
+                var a: FloatArray? = null; for (n in 1..at.size) a = answer(ctx, samWhole!!, at.take(n).map { it to true }, 0, a, false)
+                val s = enlarge(sure(a!!), 256, 256, size, size); var all = 0.0; var kept = 0.0; for (i in m.indices) { all += m[i]; kept += m[i] * s[i] }
+                if (kept > all * 0.4) for (i in m.indices) m[i] *= s[i]
+            } } } catch (e: IllegalStateException) { /* the first answer stands */ }
         val k = min(1f, 2048f / max(src.width, src.height)); val w = max(1, (src.width * k).toInt()); val h = max(1, (src.height * k).toInt())
         val px = pixels(if (k < 1f) Bitmap.createScaledBitmap(Mips.forScale(src, k), w, h, true) else src)
         val a = Matte.refine(px, w, h, enlarge(m, size, size, w, h), max(w, h) / 256f)
-        grayBitmap(Matte.between(px, w, h, a), w, h)
+        return grayBitmap(Matte.between(px, w, h, a), w, h)
     }
 
     // ---------- noise ----------

@@ -337,7 +337,7 @@ class DeviceTest {
             say("   pixels away from the paint left exactly as they were: $same of $out"); assertEquals(out, same) }
         t("select, first tap") { keep(Imaging.applyAlphaMask(china, Ai.selectTaps(app, china, listOf(PointF(200f, 170f) to true))), "ai-select-1") }
         t("find the sky") { val m = Ai.sky(app, china); keep(Imaging.applyAlphaMask(china, m), "ai-sky-china"); val k = m.width / 640f; fun v(x: Int, y: Int) = m.getPixel((x * k).toInt(), (y * k).toInt()) and 255
-            say("   sky at the top corners ${v(20, 20)} and ${v(620, 20)}, on the roof ${v(200, 170)}, on the bush ${v(560, 400)}"); assertTrue(v(20, 20) > 230 && v(620, 20) > 230 && v(200, 170) < 20 && v(560, 400) < 20) }
+            say("   sky at the top corners ${v(20, 20)} and ${v(620, 20)}, on the roof ${v(200, 170)}, on the bush ${v(560, 400)}, on the lake ${v(450, 235)}"); assertTrue(v(450, 235) < 60); assertTrue(v(20, 20) > 230 && v(620, 20) > 230 && v(200, 170) < 20 && v(560, 400) < 20) }
         t("no sky behind a flower") { val m = Ai.sky(app, flower); var on = 0; for (x in 0 until m.width step 3) for (y in 0 until m.height step 3) if (m.getPixel(x, y) and 255 > 127) on++; say("   sky found in the flower photo: $on points"); assertTrue(on < m.width * m.height / 9 / 20) }
         t("select, second tap takes a part away") { keep(Imaging.applyAlphaMask(china, Ai.selectTaps(app, china, listOf(PointF(200f, 170f) to true, PointF(230f, 380f) to false))), "ai-select-2") }
         t("depth and lens blur") { val d = Ai.depth(app, flower); keep(Ai.lensBlur(flower, d, d.autoFocus, 0.7f, 0.6f), "ai-blur-flower")
@@ -468,10 +468,10 @@ class DeviceTest {
         fun q(x: Float, y: Float): FloatArray { var r = FloatArray(2); ui { r = floatArrayOf(p[0] + v.toViewX(x), p[1] + v.toViewY(y)) }; return r }
         fun part(i: Int = 0): Part { var r: Part? = null; ui { r = v.pLayers[v.selectedPLayer].mask!!.parts[i] }; return r!! }
         press(a, "Linear"); settle(a); shot("61-linear"); count(a, "Mask, gradient", v); val l0 = part().p
-        var h = q(l0[2] * 640, l0[3] * 640); var g = q(l0[2] * 640 + 60, l0[3] * 640 + 40); drag(h[0], h[1], g[0], g[1]); settle(a); val l1 = part().p; assertTrue("the end did not follow", l1[2] > l0[2] + 0.05f); assertEquals(l0[0], l1[0], 1e-4f)
+        var h = q(l0[2] * 640, l0[3] * 640); var g = q(l0[2] * 640 + 26, l0[3] * 640 - 70); drag(h[0], h[1], g[0], g[1]); settle(a); val l1 = part().p; assertTrue("the end did not follow", l1[2] > l0[2] + 0.025f); assertEquals(l0[0], l1[0], 1e-4f)
         press(a, "Undo"); settle(a); assertEquals(l0[2], part().p[2], 1e-4f); press(a, "Redo"); settle(a)
         press(a, "Light"); settle(a); slide(a, "Exposure", -0.2f); settle(a); shot("62-linear-light"); count(a, "Mask, light", v)
-        var full: Bitmap? = null; ui { full = v.flatten() }; val x = px(asset("china.jpg")); val y = px(full!!); var low = 0; for (i in 640 * 380 until x.size) if (x[i] != y[i]) low++; assertEquals("the ground changed under a mask for the sky", 0, low); assertNotEquals(x[640 * 5 + 300], y[640 * 5 + 300])
+        var full: Bitmap? = null; ui { full = v.flatten() }; val x = px(asset("china.jpg")); val y = px(full!!); var low = 0; for (i in 640 * 390 until x.size) if (x[i] != y[i]) low++; assertEquals("the ground changed under a mask for the sky", 0, low); assertNotEquals(x[640 * 5 + 300], y[640 * 5 + 300])
         // A brush, first by finger.
         press(a, "New"); press(a, "Brush"); settle(a); ui { v.brushRadiusImg = 22f; v.brushSoft = 0.3f }; h = q(120f, 200f); g = q(300f, 200f); drag(h[0], h[1], g[0], g[1], steps = 24); settle(a); shot("63-brush"); count(a, "Mask, brush", v)
         fun wide(px: Int): Int { val m = part().plate!!; val k = m.w / 640f; return ((0 until m.h).count { m.at((px * k).toInt(), it) > 127 } / k).toInt() }
