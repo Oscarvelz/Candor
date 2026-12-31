@@ -122,7 +122,7 @@ class MainActivity : ComponentActivity() {
         })
 
         col.addView(TextView(this).apply {
-            text = "Candor 1.3.1 · No account, no subscription."
+            text = "Candor 1.4.0 · No account, no subscription."
             setTextColor(Pal.textDisabled); textSize = 12f; typeface = Type.ui
             layoutParams = full(32)
         })
