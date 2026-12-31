@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.RectF
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -210,4 +211,19 @@ object Old140 {
         return out
     }
 
+    /** The 1.4.0 collage at its most: four photos, one grid, straight cells. */
+    fun collage(pics: List<Bitmap>, w: Int, gapUnits: Int, ground: Int): Bitmap {
+        val h = w; val g = gapUnits * (w / 1000f); val cw = (w - g * 3) / 2; val ch = (h - g * 3) / 2
+        val rects = listOf(RectF(g, g, g + cw, g + ch), RectF(2 * g + cw, g, w - g, g + ch), RectF(g, 2 * g + ch, g + cw, h - g), RectF(2 * g + cw, 2 * g + ch, w - g, h - g))
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); val c = Canvas(out); c.drawColor(ground); val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        pics.forEachIndexed { i, bmp ->
+            val r = rects[i]
+            val scale = max(r.width() / bmp.width, r.height() / bmp.height)
+            val src = RectF((bmp.width - r.width() / scale) / 2, (bmp.height - r.height() / scale) / 2, (bmp.width + r.width() / scale) / 2, (bmp.height + r.height() / scale) / 2)
+            c.save(); c.clipRect(r)
+            c.drawBitmap(bmp, android.graphics.Rect(src.left.toInt(), src.top.toInt(), src.right.toInt(), src.bottom.toInt()), r, paint)
+            c.restore()
+        }
+        return out
+    }
 }

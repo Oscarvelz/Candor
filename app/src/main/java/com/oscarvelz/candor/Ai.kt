@@ -439,14 +439,14 @@ object Ai {
     // ---------- portrait blur (Depth Anything V2 + YuNet) ----------
 
     /** How near each part of a photo is, 0 far to 1 near, with the photo's own edges. */
-    class Depth(val src: Bitmap, val w: Int, val h: Int, val near: FloatArray, val faces: List<RectF>) {
+    class Depth(val src: Bitmap, val w: Int, val h: Int, val near: FloatArray, val faces: List<RectF>, private val crisp: Float) {
         fun at(x: Float, y: Float): Float =
             near[(y / src.height * h).toInt().coerceIn(0, h - 1) * w + (x / src.width * w).toInt().coerceIn(0, w - 1)]
 
-        /** Focus a photographer would pick: the largest face, else the near part of the scene. */
+        /** Focus a photographer would pick: the largest face, else where the sharp detail is. */
         val autoFocus: Float by lazy {
             val f = faces.maxByOrNull { it.width() * it.height() }
-            if (f != null) at(f.centerX(), f.centerY()) else near.copyOf().also { it.sort() }[(near.size * 0.86f).toInt()]
+            if (f != null) at(f.centerX(), f.centerY()) else crisp
         }
     }
 
@@ -480,9 +480,9 @@ object Ai {
         val y = FloatArray(w * h) { Planes.luma(small[it]) }
         val up = enlarge(raw, dw, dh, w, h)
         val (a, b) = Planes.guided(y, up, w, h, max(3, max(w, h) / 110), 0.0008f)
-        val near = FloatArray(w * h) { (a[it] * y[it] + b[it]).coerceIn(0f, 1f) }
+        val near = Lens.steps(FloatArray(w * h) { (a[it] * y[it] + b[it]).coerceIn(0f, 1f) }, w, h)
         val faces = if (Pack.has(ctx, Pack.YUNET)) try { detectFaces(ctx, src) } catch (e: Exception) { emptyList() } else emptyList()
-        return Depth(src, w, h, near, faces).also { depthOf = it }
+        return Depth(src, w, h, near, faces, Lens.focus(near, y, w, h)).also { depthOf = it }
     }
 
     /**

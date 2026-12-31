@@ -56,7 +56,8 @@ class Surround(val w: Int, val h: Int, val a: FloatArray, val b: FloatArray,
             return Surround(w, h, a, b, haze, air, glow, hal)
         }
 
-        private fun spread(p: FloatArray, w: Int, h: Int, r: Int, up: Boolean): FloatArray {
+        /** Smallest, or largest, value within [r] of each place. */
+        internal fun spread(p: FloatArray, w: Int, h: Int, r: Int, up: Boolean): FloatArray {
             val t = FloatArray(w * h); val o = FloatArray(w * h)
             Par.rows(h) { y0, y1 -> for (y in y0 until y1) for (x in 0 until w) {
                 var v = p[y * w + x]

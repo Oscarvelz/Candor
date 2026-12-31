@@ -94,6 +94,43 @@ object Matte {
 /** Background blur with the character of a lens: discs of light, brighter where the light was bright. */
 object Lens {
     /**
+     * A measured depth slides from near to far across an edge, and somewhere
+     * on the way it passes the distance in focus: a thin sharp line around
+     * everything. Steep slides are made into steps, gentle ones stay.
+     */
+    fun steps(near: FloatArray, w: Int, h: Int): FloatArray {
+        val r = max(2, max(w, h) / 120)
+        val lo = Surround.spread(near, w, h, r, false); val hi = Surround.spread(near, w, h, r, true)
+        val o = FloatArray(near.size)
+        Par.rows(h) { a, b -> for (i in a * w until b * w) {
+            val d = hi[i] - lo[i]; val k = Lut.Eval.smooth(0.15f, 0.35f, d)
+            o[i] = if (k == 0f) near[i] else near[i] + (lo[i] + d * Lut.Eval.smooth(0.38f, 0.62f, (near[i] - lo[i]) / d) - near[i]) * k
+        } }
+        return o
+    }
+
+    /**
+     * The distance a photographer would focus on: where most of the crisp
+     * detail lies, with a pull towards the middle of the picture and towards
+     * what is near. [y] is brightness, same size as [near].
+     */
+    fun focus(near: FloatArray, y: FloatArray, w: Int, h: Int): Float {
+        val soft = y.copyOf(); Planes.gauss(soft, w, h, max(1f, max(w, h) / 500f))
+        val hist = DoubleArray(101)
+        for (yy in 0 until h) for (x in 0 until w) {
+            val i = yy * w + x
+            val u = (x + 0.5f) / w - 0.5f; val v = (yy + 0.5f) / h - 0.5f
+            val mid = kotlin.math.exp(-(u * u + v * v) * 9f)
+            hist[(near[i] * 100).toInt().coerceIn(0, 100)] += min(kotlin.math.abs(y[i] - soft[i]), 0.06f) * mid * (0.25f + near[i])
+        }
+        var best = -1.0; var at = 100
+        for (c in 0..100) { var s = 0.0
+            for (j in max(0, c - 12)..min(100, c + 12)) s += hist[j] * (1.0 - kotlin.math.abs(j - c) / 14.0)
+            if (s > best) { best = s; at = c } }
+        return at / 100f
+    }
+
+    /**
      * [near] 1 = in focus, 0 = fully out. Gathers along a disc in linear
      * light; sharp pixels never leak into the blur around them.
      */

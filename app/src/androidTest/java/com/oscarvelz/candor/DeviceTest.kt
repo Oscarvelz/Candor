@@ -189,6 +189,8 @@ class DeviceTest {
         val five = Scene(b, stack(b)); Compositor.view(five, k, 0f, 0f, 1080, 810)
         say("one screen frame, five layers, dragging a photo: ${time(6) { five.layers[4].cx += 5f; Compositor.view(five, k, 0f, 0f, 1080, 810) }} ms")
         say("full-size export of the five layers, 12 MP: ${time(2) { Compositor.full(five) }} ms")
+        // While a finger drags, a slow phone draws fewer pixels and the full frame follows when it stops.
+        for (q in floatArrayOf(0.55f, 0.36f)) say("   the live frame while dragging at ${(q * 100).toInt()}% size: film look ${time(6) { s.layers[0].grade!![P.EXPOSURE] = (i++).toFloat(); Compositor.view(s, k * q, 0f, 0f, (1080 * q).toInt(), (810 * q).toInt()) }} ms, five layers ${time(6) { five.layers[4].cx += 5f; Compositor.view(five, k * q, 0f, 0f, (1080 * q).toInt(), (810 * q).toInt()) }} ms")
         // One undo step.
         val old = time { val c = Imaging.copy(b); FileOutputStream(File(app.cacheDir, "u.png")).use { c.compress(Bitmap.CompressFormat.PNG, 100, it) } }
         val h = History(File(app.cacheDir, "h3").apply { mkdirs() }, 1L shl 30); val t = System.nanoTime(); h.push(EditorState(b, b, five.layers, emptyList(), 0)); val us = (System.nanoTime() - t) / 1000
@@ -230,7 +232,9 @@ class DeviceTest {
             say("   pixels away from the paint left exactly as they were: $same of $out"); assertEquals(out, same) }
         t("select, first tap") { keep(Imaging.applyAlphaMask(china, Ai.selectTaps(app, china, listOf(PointF(200f, 170f) to true))), "ai-select-1") }
         t("select, second tap takes a part away") { keep(Imaging.applyAlphaMask(china, Ai.selectTaps(app, china, listOf(PointF(200f, 170f) to true, PointF(230f, 380f) to false))), "ai-select-2") }
-        t("depth and lens blur") { val d = Ai.depth(app, flower); keep(Ai.lensBlur(flower, d, d.autoFocus, 0.7f, 0.6f), "ai-blur-flower") }
+        t("depth and lens blur") { val d = Ai.depth(app, flower); keep(Ai.lensBlur(flower, d, d.autoFocus, 0.7f, 0.6f), "ai-blur-flower")
+            say("   focus found at ${"%.2f".format(d.autoFocus)}, faces ${d.faces.size}, flower ${"%.2f".format(d.at(310f, 240f))}, leaves behind ${"%.2f".format(d.at(560f, 60f))}")
+            keep(Bitmap.createBitmap(IntArray(d.w * d.h) { val v = (d.near[it] * 255).toInt(); Color.rgb(v, v, v) }, d.w, d.h, Bitmap.Config.ARGB_8888), "ai-depth-flower") }
         t("depth and lens blur, cat") { val d = Ai.depth(app, cat); keep(Ai.lensBlur(cat, d, d.at(180f, 150f), 0.8f, 0.6f), "ai-blur-cat") }
         val small = Bitmap.createScaledBitmap(cat, 224, 150, true)
         for (f in listOf(2, 4)) t("enlarge ${f}x from 224x150") { val r = Ai.upscale(app, small, f)!!; assertEquals(224 * f, r.width); keep(r, "ai-enlarge-$f") }
@@ -335,6 +339,12 @@ class DeviceTest {
         for (n in 2..12) { val ph = (0 until n).map { b[it % 4] }; val (l, r) = Mosaic.best(ph.map { it.width / it.height.toFloat() }, 1f); val s = CollageState(l, r.map { val f = CollageArt.interest(ph[it]); Spot(it, 1f, f.x, f.y) }, round = if (n % 2 == 0) 12 else 0, slant = if (n == 3) 40 else 0, shadow = if (n % 3 == 0) 50 else 0, ground = if (n % 2 == 0) Color.WHITE else Color.rgb(16, 15, 19))
             c.drawBitmap(CollageArt.render(s, ph, 400, null), ((n - 2) % 4) * 410f + 5, ((n - 2) / 4) * 410f + 5, null) }
         keep(o, "collage-2-to-12")
+        // 1.4.0 beside now, from the same pictures.
+        val ph = listOf(b[0], b[3], b[1], b[2], b[0], b[3], b[1]); val best = Mosaic.best(ph.map { it.width / it.height.toFloat() }, 1f)
+        val looks = listOf(null, "harbor", null, "goldenhour", "silver", null, "tealgold")
+        val s = CollageState(best.first, best.second.map { val f = CollageArt.interest(ph[it]); Spot(it, 1f, f.x, f.y, look = looks[it]) }, gap = 20, margin = 34, round = 16, shadow = 40, blurGround = true)
+        val two = Bitmap.createBitmap(2020, 1000, Bitmap.Config.ARGB_8888); Canvas(two).apply { drawColor(Color.rgb(40, 40, 44)); drawBitmap(Old140.collage(b, 1000, 16, Color.WHITE), 0f, 0f, null); drawBitmap(CollageArt.render(s, ph, 1000, null), 1020f, 0f, null) }
+        keep(two, "collage-old-new")
     }
 
     @Test fun e7_batch() {

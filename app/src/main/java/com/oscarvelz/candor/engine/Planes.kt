@@ -58,10 +58,13 @@ object Planes {
         val t = FloatArray(w * h)
         Par.rows(h) { y0, y1 ->
             for (y in y0 until y1) { val o = y * w
-                for (x in 0 until w) {
-                    var v = p[o + x] * k[0]
-                    for (i in 1..r) v += (p[o + max(x - i, 0)] + p[o + min(x + i, w - 1)]) * k[i]
-                    t[o + x] = v
+                // One weight at a time along the row: plain loops the phone can run several pixels wide.
+                val k0 = k[0]; for (x in 0 until w) t[o + x] = p[o + x] * k0
+                for (i in 1..r) { val ki = k[i]
+                    val a = min(i, w); val b = max(a, w - i)
+                    for (x in 0 until a) t[o + x] += (p[o + max(x - i, 0)] + p[o + min(x + i, w - 1)]) * ki
+                    for (x in a until b) t[o + x] += (p[o + x - i] + p[o + x + i]) * ki
+                    for (x in b until w) t[o + x] += (p[o + max(x - i, 0)] + p[o + min(x + i, w - 1)]) * ki
                 } }
         }
         Par.rows(h) { y0, y1 ->

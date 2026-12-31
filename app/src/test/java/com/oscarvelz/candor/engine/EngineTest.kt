@@ -241,4 +241,20 @@ class EngineTest {
         assertTrue(Auto.of(IntArray(1000) { val v = it * 90 / 1000; rgb(v, v, v) })[P.EXPOSURE] > 5)
         assertTrue(Auto.of(IntArray(1000) { val v = 180 + it * 75 / 1000; rgb(v, v, v) })[P.EXPOSURE] < 0)
     }
+
+    @Test fun focusGoesToTheDetailAndEdgesHaveNoSharpLine() {
+        // A detailed square at depth 0.5 in front of a plain far wall; plain near ground in front. The depth slides over 12 px.
+        val w = 240; val h = 160; val r = java.util.Random(2); val y = FloatArray(w * h); val d = FloatArray(w * h)
+        for (yy in 0 until h) for (x in 0 until w) { val i = yy * w + x; val inside = x in 80..160 && yy in 40..110
+            y[i] = if (inside) r.nextFloat() else 0.6f; d[i] = if (yy > 130) 1f else if (inside) 0.5f else 0f }
+        assertEquals(0.5f, Lens.focus(d, y, w, h), 0.06f)
+        // At the size photos are measured (1280 px) an edge slides over about 20 px.
+        val W = 1280; val H = 40; val slide = FloatArray(W * H) { ((it % W - 600) / 20f).coerceIn(0f, 1f) }
+        val step = Lens.steps(slide, W, H)
+        fun mid(a: FloatArray) = a.count { it in 0.35f..0.65f } / H
+        println("pixels of an edge left in the focus band: ${mid(slide)} before, ${mid(step)} after")
+        assertTrue(mid(slide) >= 6 && mid(step) <= 3)
+        val gentle = FloatArray(w * h) { (it % w) / 239f }; val same = Lens.steps(gentle, w, h)
+        for (i in gentle.indices) assertEquals(gentle[i], same[i], 1e-4f)
+    }
 }
