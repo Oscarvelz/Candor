@@ -598,7 +598,8 @@ class DeviceTest {
             say("   new white balance and exposure: full size ${t4 - t3} ms, while the finger moves ${t5 - t4} ms"); assertEquals("the NEF was changed", sha, Pack.sha256(f)); r.close() }
         // Depth: how many different grays survive in the deepest shadows, lifted afterwards.
         val r = RawFile(app, nef("iss042e297200.NEF")); val deep = Bitmap.createBitmap(r.develop(r.start().copy(ev = -3f)), 1500, 1000, 900, 700); val flat = Imaging.copy(deep); val g = Grade.of(P.EXPOSURE to 100)
-        fun grays(b: Bitmap) = px(Compositor.full(Scene(b, listOf(adjust(b, g))))).map { Color.green(it) }.toSet().size; val a = grays(deep); val c = grays(flat); say("   shadows three stops down, lifted again: $a green levels from the RAW depth, $c from 8 bits"); assertTrue(a >= c); r.close()
+        fun grays(b: Bitmap) = px(Compositor.full(Scene(b, listOf(adjust(b, g))))).map { Color.green(it) }.toSet().size
+        val a = grays(deep); val c = grays(flat); say("   shadows three stops down, lifted again: $a green levels from the RAW depth, $c from 8 bits"); assertTrue(a >= c); r.close()
         val s = Photos.decode(app, Uri.fromFile(nef("iss030e122639.NEF")), 360)!!; assertEquals(360, s.width)
     }
 
