@@ -4,7 +4,10 @@ mkdir -p out
 adb shell mkdir -p /data/local/tmp/models
 adb push models/. /data/local/tmp/models/ > /dev/null
 adb shell chmod -R a+rX /data/local/tmp/models
-adb install -r -g app/build/outputs/apk/debug/app-debug.apk
+# The version people have today goes in first, so the new one has to install over it.
+if [ -f old.apk ]; then adb install old.apk > out/update.txt 2>&1; adb shell dumpsys package com.oscarvelz.candor | grep -E "firstInstallTime|versionName" >> out/update.txt; fi
+adb install -r -g app/build/outputs/apk/debug/app-debug.apk | tee -a out/update.txt
+adb shell dumpsys package com.oscarvelz.candor | grep -E "firstInstallTime|lastUpdateTime|versionName" >> out/update.txt
 adb install -r -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 # The emulator's own launcher sometimes stops answering; its dialog would cover the app and catch the touches.
 adb shell settings put global hide_error_dialogs 1

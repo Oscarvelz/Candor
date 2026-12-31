@@ -223,7 +223,8 @@ class DeviceTest {
     @Test fun d1_aiTools() {
         assumeTrue("models were not pushed", models())
         val cat = asset("chelsea.png"); val flower = asset("flower.jpg"); val china = asset("china.jpg")
-        fun t(n: String, f: () -> Unit) { val a = SystemClock.elapsedRealtime(); f(); say("AI $n: ${SystemClock.elapsedRealtime() - a} ms") }
+        var most = 0
+        fun t(n: String, f: () -> Unit) { val a = SystemClock.elapsedRealtime(); f(); val ms = SystemClock.elapsedRealtime() - a; val mi = Debug.MemoryInfo(); Debug.getMemoryInfo(mi); most = max(most, mi.totalPss + mi.totalSwappablePss); say("AI $n: $ms ms, the app holds ${mi.totalPss / 1000} MB after it") }
         t("subject cutout") { keep(Imaging.applyAlphaMask(flower, Ai.cutoutGeneral(app, flower)), "ai-cutout-flower") }
         t("person cutout model runs") { Ai.cutoutPeople(app, cat) }
         val m = Bitmap.createBitmap(640, 427, Bitmap.Config.ARGB_8888); Canvas(m).drawRoundRect(395f, 226f, 505f, 262f, 12f, 12f, Paint().apply { color = Color.WHITE })
@@ -233,11 +234,13 @@ class DeviceTest {
         t("select, first tap") { keep(Imaging.applyAlphaMask(china, Ai.selectTaps(app, china, listOf(PointF(200f, 170f) to true))), "ai-select-1") }
         t("select, second tap takes a part away") { keep(Imaging.applyAlphaMask(china, Ai.selectTaps(app, china, listOf(PointF(200f, 170f) to true, PointF(230f, 380f) to false))), "ai-select-2") }
         t("depth and lens blur") { val d = Ai.depth(app, flower); keep(Ai.lensBlur(flower, d, d.autoFocus, 0.7f, 0.6f), "ai-blur-flower")
-            say("   focus found at ${"%.2f".format(d.autoFocus)}, faces ${d.faces.size}, flower ${"%.2f".format(d.at(310f, 240f))}, leaves behind ${"%.2f".format(d.at(560f, 60f))}")
+            say("   focus found at ${"%.2f".format(d.autoFocus)}, faces ${d.faces.size}, flower ${"%.2f".format(d.at(310f, 240f))}, leaves behind ${"%.2f".format(d.at(560f, 60f))}"); assertEquals("faces on a flower", 0, d.faces.size)
             keep(Bitmap.createBitmap(IntArray(d.w * d.h) { val v = (d.near[it] * 255).toInt(); Color.rgb(v, v, v) }, d.w, d.h, Bitmap.Config.ARGB_8888), "ai-depth-flower") }
         t("depth and lens blur, cat") { val d = Ai.depth(app, cat); keep(Ai.lensBlur(cat, d, d.at(180f, 150f), 0.8f, 0.6f), "ai-blur-cat") }
         val small = Bitmap.createScaledBitmap(cat, 224, 150, true)
         for (f in listOf(2, 4)) t("enlarge ${f}x from 224x150") { val r = Ai.upscale(app, small, f)!!; assertEquals(224 * f, r.width); keep(r, "ai-enlarge-$f") }
+        // Every tool in a row: none may leave its working memory behind.
+        assertTrue("the app still holds ${most / 1000} MB", most < 1_200_000)
     }
 
     // ---------- the app itself, by touch ----------

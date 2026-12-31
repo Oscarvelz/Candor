@@ -49,18 +49,28 @@ object Ai {
     private fun ort(): OrtEnvironment =
         env ?: OrtEnvironment.getEnvironment().also { env = it }
 
-    fun clearSessions() {
-        synchronized(sessions) {
-            sessions.values.forEach { try { it.close() } catch (e: Exception) { } }
-            sessions.clear()
-        }
-        samSrc = null; samEmb = null; samPos = null; depthOf = null
+    fun clearSessions() = synchronized(gate) { drop { true }; samSrc = null; samEmb = null; samPos = null; depthOf = null }
+
+    /**
+     * One job at a time, holding only the models it names. Every model used
+     * to stay loaded with all the memory of its largest run: selecting alone
+     * kept about 3.6 GB, and using a few tools made Android close the app.
+     */
+    private val gate = Any()
+    private inline fun <T> job(vararg keep: String, work: () -> T): T = synchronized(gate) { drop { it !in keep }; work() }
+
+    private fun drop(which: (String) -> Boolean) = synchronized(sessions) {
+        val i = sessions.entries.iterator()
+        while (i.hasNext()) { val e = i.next(); if (which(e.key)) { try { e.value.close() } catch (x: Exception) { }; i.remove() } }
     }
 
     private fun session(ctx: Context, name: String): OrtSession = synchronized(sessions) {
         sessions.getOrPut(name) {
             val opts = OrtSession.SessionOptions()
             opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            // Memory goes back as soon as a step is done with it: about half the peak, for a little more time.
+            opts.setCPUArenaAllocator(false)
+            opts.setMemoryPatternOptimization(false)
             opts.setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
             ort().createSession(Pack.file(ctx, name).absolutePath, opts)
         }
@@ -101,7 +111,9 @@ object Ai {
     // ---------- cutout ----------
 
     /** IS-Net: general background removal. Returns a full-size mask, white = keep. */
-    fun cutoutGeneral(ctx: Context, src: Bitmap): Bitmap {
+    fun cutoutGeneral(ctx: Context, src: Bitmap): Bitmap = job(Pack.ISNET) { cutoutGeneralNow(ctx, src) }
+
+    private fun cutoutGeneralNow(ctx: Context, src: Bitmap): Bitmap {
         val size = 1024
         val small = Bitmap.createScaledBitmap(src, size, size, true)
         val px = pixels(small)
@@ -127,7 +139,9 @@ object Ai {
     }
 
     /** MODNet: portrait matting for people. Returns a full-size mask, white = keep. */
-    fun cutoutPeople(ctx: Context, src: Bitmap): Bitmap {
+    fun cutoutPeople(ctx: Context, src: Bitmap): Bitmap = job(Pack.MODNET) { cutoutPeopleNow(ctx, src) }
+
+    private fun cutoutPeopleNow(ctx: Context, src: Bitmap): Bitmap {
         val scale = 512f / max(src.width, src.height)
         val tw = ((src.width * scale / 32f).roundToInt() * 32).coerceAtLeast(32)
         val th = ((src.height * scale / 32f).roundToInt() * 32).coerceAtLeast(32)
@@ -181,7 +195,9 @@ object Ai {
      * before the model sees it, and only the hole itself is replaced.
      * maskBmp: white strokes on transparent, any size with the photo's shape.
      */
-    fun inpaintAi(ctx: Context, src: Bitmap, maskBmp: Bitmap): Bitmap {
+    fun inpaintAi(ctx: Context, src: Bitmap, maskBmp: Bitmap): Bitmap = job(Pack.MIGAN) { inpaintAiNow(ctx, src, maskBmp) }
+
+    private fun inpaintAiNow(ctx: Context, src: Bitmap, maskBmp: Bitmap): Bitmap {
         val box = Imaging.paintBounds(src, maskBmp) ?: return src
         val short = min(src.width, src.height)
         var side = (max(box.width(), box.height()) * 2.2f).toInt().coerceIn(min(short, 256), max(short, max(box.width(), box.height())))
@@ -253,6 +269,8 @@ object Ai {
                 samPos = FloatArray(posT.floatBuffer.remaining()).also { posT.floatBuffer.get(it) }
             }
         }
+        // The heavy half is needed once per photo; the taps only use the light one.
+        drop { it == Pack.SAM_ENC }
         samSrc = src; samScale = scale; samNW = nw; samNH = nh
     }
 
@@ -261,7 +279,9 @@ object Ai {
      * keep = false takes that part away, so a wrong guess is corrected by
      * pointing at it instead of starting again.
      */
-    fun selectTaps(ctx: Context, src: Bitmap, taps: List<Pair<PointF, Boolean>>): Bitmap {
+    fun selectTaps(ctx: Context, src: Bitmap, taps: List<Pair<PointF, Boolean>>): Bitmap = job(Pack.SAM_DEC) { selectTapsNow(ctx, src, taps) }
+
+    private fun selectTapsNow(ctx: Context, src: Bitmap, taps: List<Pair<PointF, Boolean>>): Bitmap {
         samEmbeddings(ctx, src)
         val embShape = longArrayOf(1, 256, 64, 64)
         val n = taps.size
@@ -302,7 +322,9 @@ object Ai {
      * tile is brought down again, which also hides its small mistakes.
      * [onTile] hears (done, all) and returns false to stop.
      */
-    fun upscale(ctx: Context, src: Bitmap, factor: Int = 4, onTile: (Int, Int) -> Boolean = { _, _ -> true }): Bitmap? {
+    fun upscale(ctx: Context, src: Bitmap, factor: Int = 4, onTile: (Int, Int) -> Boolean = { _, _ -> true }): Bitmap? = job(Pack.REALESR) { upscaleNow(ctx, src, factor, onTile) }
+
+    private fun upscaleNow(ctx: Context, src: Bitmap, factor: Int, onTile: (Int, Int) -> Boolean): Bitmap? {
         val lim = upscaleLimit(factor)
         val work = if (max(src.width, src.height) > lim) Mips.fit(src, lim) else src
         val w = work.width; val h = work.height
@@ -379,7 +401,9 @@ object Ai {
     // ---------- faces (YuNet) ----------
 
     /** Face boxes in src coordinates, best first. Used to protect faces from blur. */
-    fun detectFaces(ctx: Context, src: Bitmap): List<RectF> {
+    fun detectFaces(ctx: Context, src: Bitmap): List<RectF> = job(Pack.YUNET) { detectFacesNow(ctx, src) }
+
+    private fun detectFacesNow(ctx: Context, src: Bitmap): List<RectF> {
         val size = 640
         val small = Bitmap.createScaledBitmap(src, size, size, true)
         val px = pixels(small)
@@ -405,7 +429,9 @@ object Ai {
                     val bbox = arr("bbox_$stride")
                     for (row in 0 until gw) for (col in 0 until gw) {
                         val i = row * gw + col
-                        val score = sqrt(cls[i] * obj[i])
+                        // Rounding can leave a "no face" just under zero. The root of that is not
+                        // a number, no comparison rejects it, and it would pass as a face.
+                        val score = sqrt(max(cls[i], 0f) * max(obj[i], 0f))
                         if (score < 0.55f) continue
                         val cx = (col + bbox[i * 4]) * stride
                         val cy = (row + bbox[i * 4 + 1]) * stride
@@ -453,7 +479,9 @@ object Ai {
     private var depthOf: Depth? = null
 
     /** Measured once per photo; every change of focus or strength after that is only drawing. */
-    fun depth(ctx: Context, src: Bitmap): Depth {
+    fun depth(ctx: Context, src: Bitmap): Depth = job(Pack.DEPTH, Pack.YUNET) { depthNow(ctx, src) }
+
+    private fun depthNow(ctx: Context, src: Bitmap): Depth {
         depthOf?.let { if (it.src === src) return it }
         val size = 518
         val px = pixels(Bitmap.createScaledBitmap(Mips.forScale(src, size / max(src.width, src.height).toFloat()), size, size, true))
@@ -481,7 +509,7 @@ object Ai {
         val up = enlarge(raw, dw, dh, w, h)
         val (a, b) = Planes.guided(y, up, w, h, max(3, max(w, h) / 110), 0.0008f)
         val near = Lens.steps(FloatArray(w * h) { (a[it] * y[it] + b[it]).coerceIn(0f, 1f) }, w, h)
-        val faces = if (Pack.has(ctx, Pack.YUNET)) try { detectFaces(ctx, src) } catch (e: Exception) { emptyList() } else emptyList()
+        val faces = if (Pack.has(ctx, Pack.YUNET)) try { detectFacesNow(ctx, src) } catch (e: Exception) { emptyList() } else emptyList()
         return Depth(src, w, h, near, faces, Lens.focus(near, y, w, h)).also { depthOf = it }
     }
 

@@ -54,6 +54,8 @@ jobs:
           for f in SHA256SUMS isnet.onnx modnet.onnx migan.onnx slimsam_encoder.onnx slimsam_decoder.onnx realesr.onnx yunet.onnx depth.onnx; do
             curl -sfLO "https://github.com/${{ github.repository }}/releases/download/models-v1/$f"; done
           sha256sum -c SHA256SUMS
+      - name: The version people have today
+        run: curl -sfL -o old.apk "https://github.com/${{ github.repository }}/releases/download/android-13/Candor-1.4.0.apk"
       - name: Build for the emulator
         run: gradle :app:assembleDebug :app:assembleDebugAndroidTest -PemulatorAbi --stacktrace
       - name: Run the app
